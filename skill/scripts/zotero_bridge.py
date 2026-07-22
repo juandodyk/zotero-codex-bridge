@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""CLI for the authenticated Zotero Codex Bridge."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+
+DEFAULT_URL = "http://127.0.0.1:23119/codex/v1"
+DEFAULT_TOKEN_FILE = Path.home() / ".codex" / "zotero-bridge-token"
+
+
+class BridgeError(RuntimeError):
+    pass
+
+
+def read_json(value: str, label: str) -> Any:
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise BridgeError(f"Invalid JSON for {label}: {exc}") from exc
+
+
+def token() -> str:
+    env_token = os.environ.get("ZOTERO_CODEX_BRIDGE_TOKEN")
+    if env_token:
+        return env_token.strip()
+    token_file = Path(os.environ.get("ZOTERO_CODEX_BRIDGE_TOKEN_FILE", DEFAULT_TOKEN_FILE))
+    try:
+        return token_file.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise BridgeError(f"Cannot read bridge token at {token_file}: {exc}") from exc
+
+
+def call(action: str, input_data: dict[str, Any] | None = None) -> Any:
+    url = os.environ.get("ZOTERO_CODEX_BRIDGE_URL", DEFAULT_URL)
+    body = json.dumps({"action": action, "input": input_data or {}}).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "X-Codex-Zotero-Token": token(),
+            "User-Agent": "Zotero-Codex-Bridge-CLI/0.1",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        text = exc.read().decode("utf-8", errors="replace")
+        try:
+            payload = json.loads(text)
+            message = payload.get("error", {}).get("message", text)
+        except json.JSONDecodeError:
+            message = text or str(exc)
+        raise BridgeError(f"Bridge request failed ({exc.code}): {message}") from exc
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        raise BridgeError(
+            "Zotero Codex Bridge is unavailable. Ensure Zotero Desktop is running "
+            f"and the extension is enabled: {exc}"
+        ) from exc
+
+    if not payload.get("ok"):
+        raise BridgeError(payload.get("error", {}).get("message", "Unknown bridge error"))
+    return payload.get("result")
+
+
+def item_ref(args: argparse.Namespace) -> dict[str, Any] | None:
+    if getattr(args, "key", None):
+        ref: dict[str, Any] = {"key": args.key}
+        if getattr(args, "library_id", None) is not None:
+            ref["libraryID"] = args.library_id
+        return ref
+    if getattr(args, "id", None) is not None:
+        return {"id": args.id}
+    return None
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def command(name: str) -> argparse.ArgumentParser:
+        child = sub.add_parser(name)
+        child.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
+        return child
+
+    command("status")
+
+    selected = command("selected")
+    selected.add_argument("--children", action="store_true")
+
+    get = command("get")
+    get.add_argument("--key")
+    get.add_argument("--id", type=int)
+    get.add_argument("--library-id", type=int)
+    get.add_argument("--children", action="store_true")
+
+    search = command("search")
+    search.add_argument("query")
+    search.add_argument("--library-id", type=int)
+    search.add_argument("--limit", type=int, default=50)
+    search.add_argument("--mode", choices=["titleCreatorYear", "everything"], default="titleCreatorYear")
+    search.add_argument("--tag")
+    search.add_argument("--item-type")
+
+    recent = command("recent")
+    recent.add_argument("--library-id", type=int)
+    recent.add_argument("--limit", type=int, default=25)
+
+    update = command("update")
+    update.add_argument("--key")
+    update.add_argument("--id", type=int)
+    update.add_argument("--library-id", type=int)
+    update.add_argument("--patch", required=True)
+
+    collections = command("collections")
+    collections.add_argument("--library-id", type=int)
+
+    duplicates = command("duplicates")
+    duplicates.add_argument("--library-id", type=int)
+    duplicates.add_argument("--limit", type=int, default=50)
+
+    trash = command("trash")
+    trash.add_argument("--key")
+    trash.add_argument("--id", type=int)
+    trash.add_argument("--library-id", type=int)
+    trash.add_argument("--yes", action="store_true", help="Confirm recoverable deletion")
+
+    restore = command("restore")
+    restore.add_argument("--key")
+    restore.add_argument("--id", type=int)
+    restore.add_argument("--library-id", type=int)
+
+    raw = command("raw")
+    raw.add_argument("action")
+    raw.add_argument("--input", default="{}")
+
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+
+    if args.command == "status":
+        result = call("status")
+    elif args.command == "selected":
+        result = call("selection.get", {"children": args.children})
+    elif args.command == "get":
+        result = call("item.get", {"item": item_ref(args), "children": args.children})
+    elif args.command == "search":
+        result = call("items.search", {
+            "query": args.query,
+            "libraryID": args.library_id,
+            "limit": args.limit,
+            "mode": args.mode,
+            "tag": args.tag,
+            "itemType": args.item_type,
+        })
+    elif args.command == "recent":
+        result = call("items.recent", {"libraryID": args.library_id, "limit": args.limit})
+    elif args.command == "update":
+        result = call("item.update", {"item": item_ref(args), "patch": read_json(args.patch, "--patch")})
+    elif args.command == "collections":
+        result = call("collections.list", {"libraryID": args.library_id})
+    elif args.command == "duplicates":
+        result = call("duplicates.find", {"libraryID": args.library_id, "limit": args.limit})
+    elif args.command == "trash":
+        if not args.yes:
+            raise BridgeError("Refusing recoverable deletion without --yes")
+        ref = item_ref(args)
+        result = call("items.trash", {"items": [ref] if ref else None})
+    elif args.command == "restore":
+        ref = item_ref(args)
+        result = call("items.restore", {"items": [ref] if ref else None})
+    elif args.command == "raw":
+        result = call(args.action, read_json(args.input, "--input"))
+    else:
+        parser.error("Unknown command")
+
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except BridgeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(1)
