@@ -24,7 +24,8 @@ function bridge({ items = {}, selected = [] } = {}) {
   let trashed = [];
   let context = vm.createContext({ Zotero: {
     getActiveZoteroPane: () => ({ getSelectedItems: () => selected }),
-    Libraries: { userLibraryID: 1, get: id => id === 1 },
+    Libraries: { userLibraryID: 1, get: id => id === 1, getAll: () => [{ getDataLoaded: () => true }] },
+    Promise: { delay: () => new Promise(() => {}) },
     Items: {
       getByLibraryAndKeyAsync: async (libraryID, key) => items[key] || false,
       trashTx: async ids => { trashed.push(...ids); }

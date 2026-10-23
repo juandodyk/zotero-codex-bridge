@@ -33,7 +33,9 @@ python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py status
 ```
 
 If it fails, report that the Zotero Codex Bridge or Zotero Desktop is not
-running. Do not silently fall back to Computer Use. The bridge token is stored
+running. Just after Zotero starts, `status` may show `"ready": false` while it
+loads library data; other commands wait for up to 20 seconds and then fail with
+`not_ready` without changing anything, so wait briefly and retry. Do not silently fall back to Computer Use. The bridge token is stored
 locally with owner-only permissions and is loaded automatically by the CLI.
 
 ## Core workflow

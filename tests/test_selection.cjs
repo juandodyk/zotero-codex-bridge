@@ -9,6 +9,8 @@ const collection = key => ({ id: 1, key, libraryID: 1, name: key, version: 0 });
 async function selection(pane) {
   const context = vm.createContext({ Zotero: {
     getActiveZoteroPane: () => pane,
+    Libraries: { userLibraryID: 1, get: id => id === 1, getAll: () => [{ getDataLoaded: () => true }] },
+    Promise: { delay: () => new Promise(() => {}) },
     logError: error => { throw error; }
   }});
   vm.runInContext(source, context);

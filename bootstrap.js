@@ -2,6 +2,8 @@ var ZoteroCodexBridge;
 
 const ZCB_ENDPOINT = "/codex/v1";
 const ZCB_TOKEN = "__CODEX_BRIDGE_TOKEN__";
+const ZCB_DATA_TYPES = ["collection", "item"];
+const ZCB_LOAD_TIMEOUT_MS = 20000;
 
 function zcbLog(message) {
 	Zotero.debug("Zotero Codex Bridge: " + message);
@@ -226,9 +228,31 @@ function createBridge(version) {
 		}
 	}
 
+	function dataLoaded() {
+		return Zotero.Libraries.getAll().every(
+			library => ZCB_DATA_TYPES.every(type => library.getDataLoaded(type))
+		);
+	}
+
+	// Right after startup Zotero is still loading item data, and reading an item
+	// then fails with errors like "'relations' not loaded". Zotero's own local API
+	// waits the same way before serving requests.
+	async function waitForData() {
+		let load = (async () => {
+			for (let library of Zotero.Libraries.getAll()) {
+				for (let type of ZCB_DATA_TYPES) {
+					if (!library.getDataLoaded(type)) await library.waitForDataLoad(type);
+				}
+			}
+		})();
+		let timeout = Zotero.Promise.delay(ZCB_LOAD_TIMEOUT_MS).then(() => false);
+		return Promise.race([load.then(() => true), timeout]);
+	}
+
 	async function actionStatus() {
 		return {
 			bridgeVersion: version,
+			ready: dataLoaded(),
 			zoteroVersion: Zotero.version,
 			endpoint: ZCB_ENDPOINT,
 			userLibraryID: Zotero.Libraries.userLibraryID,
@@ -531,6 +555,12 @@ function createBridge(version) {
 				: (request.data || {});
 			if (!payload.action) return errorResponse(400, "missing_action", "Request action is required");
 			try {
+				if (payload.action !== "status" && !await waitForData()) {
+					return errorResponse(
+						503, "not_ready",
+						"Zotero is still loading library data; nothing was changed. Retry shortly."
+					);
+				}
 				let result = await dispatch(payload.action, payload.input || {});
 				return jsonResponse(200, { ok: true, action: payload.action, result });
 			}

@@ -94,3 +94,11 @@ full text and notes). Look up DOIs with `fields`.
 
 `items.trash` with explicit `items` trashes exactly those items. Without them,
 it trashes the selected item only when exactly one item is selected.
+
+## Startup readiness
+
+Right after Zotero starts, library data is still loading. `status` always
+answers immediately and reports `ready`. Every other action first waits for
+item and collection data to load, as Zotero's own local API does. If loading
+takes longer than 20 seconds, the request fails with HTTP 503 and error code
+`not_ready`, and nothing is changed.
