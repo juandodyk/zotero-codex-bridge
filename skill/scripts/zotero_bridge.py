@@ -8,6 +8,7 @@ import errno
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -97,6 +98,27 @@ def call(action: str, input_data: dict[str, Any] | None = None, timeout: float =
     return payload.get("result")
 
 
+def self_update(path: str, allow_same_version: bool, wait: float = 60) -> dict[str, Any]:
+    xpi = Path(path).expanduser().resolve()
+    scheduled = call("bridge.update", {"path": str(xpi), "allowSameVersion": allow_same_version})
+    # The plugin answers before swapping itself out (after a short delay), so
+    # give the swap time to start, then wait for the new copy to answer.
+    deadline = time.monotonic() + wait
+    time.sleep(2)
+    while time.monotonic() < deadline:
+        try:
+            status = call("status", timeout=5)
+        except BridgeError:
+            status = None
+        if status and status.get("bridgeVersion") == scheduled["toVersion"]:
+            return {**scheduled, "scheduled": False, "installed": True, "status": status}
+        time.sleep(1)
+    raise BridgeError(
+        f"Zotero did not report bridge {scheduled['toVersion']} within {wait:g}s; "
+        "check Tools → Plugins in Zotero"
+    )
+
+
 def item_ref(args: argparse.Namespace) -> dict[str, Any] | None:
     if getattr(args, "key", None):
         ref: dict[str, Any] = {"key": args.key}
@@ -176,6 +198,10 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("--id", type=int)
     restore.add_argument("--library-id", type=int)
 
+    update_bridge = command("self-update")
+    update_bridge.add_argument("xpi", help="Path to a built zotero-codex-bridge-<version>.xpi")
+    update_bridge.add_argument("--allow-same-version", action="store_true", help="Reinstall the running version")
+
     raw = command("raw")
     raw.add_argument("action")
     raw.add_argument("--input", default="{}")
@@ -228,6 +254,8 @@ def main() -> int:
     elif args.command == "restore":
         ref = item_ref(args)
         result = call("items.restore", {"items": [ref] if ref else None})
+    elif args.command == "self-update":
+        result = self_update(args.xpi, args.allow_same_version)
     elif args.command == "raw":
         timeout = IMPORT_TIMEOUT if args.action == "item.importPrepared" else DEFAULT_TIMEOUT
         result = call(args.action, read_json(args.input, "--input"), timeout=timeout)

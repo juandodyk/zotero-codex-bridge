@@ -130,5 +130,44 @@ class CallErrorTests(unittest.TestCase):
         self.assertEqual(call.call_args.kwargs["timeout"], zotero_bridge.IMPORT_TIMEOUT)
 
 
+class SelfUpdateTests(unittest.TestCase):
+    def test_waits_for_new_version(self):
+        responses = [
+            {"scheduled": True, "fromVersion": "0.2.3", "toVersion": "0.2.4"},
+            zotero_bridge.BridgeError("Bridge request failed (404): gone"),
+            {"bridgeVersion": "0.2.3"},
+            {"bridgeVersion": "0.2.4"},
+        ]
+
+        def fake_call(action, input_data=None, timeout=None):
+            response = responses.pop(0)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        with (
+            mock.patch.object(zotero_bridge, "call", side_effect=fake_call) as call,
+            mock.patch.object(zotero_bridge.time, "sleep"),
+        ):
+            result = zotero_bridge.self_update("/repo/build/zotero-codex-bridge-0.2.4.xpi", False)
+        self.assertTrue(result["installed"])
+        self.assertEqual(call.call_args_list[0].args[0], "bridge.update")
+        self.assertEqual(responses, [])
+
+    def test_gives_up_when_version_never_changes(self):
+        def fake_call(action, input_data=None, timeout=None):
+            if action == "bridge.update":
+                return {"scheduled": True, "fromVersion": "0.2.3", "toVersion": "0.2.4"}
+            return {"bridgeVersion": "0.2.3"}
+
+        with (
+            mock.patch.object(zotero_bridge, "call", side_effect=fake_call),
+            mock.patch.object(zotero_bridge.time, "sleep"),
+            mock.patch.object(zotero_bridge.time, "monotonic", side_effect=[0, 0, 100]),
+        ):
+            with self.assertRaisesRegex(zotero_bridge.BridgeError, "did not report bridge 0.2.4"):
+                zotero_bridge.self_update("/x/zotero-codex-bridge-0.2.4.xpi", False)
+
+
 if __name__ == "__main__":
     unittest.main()

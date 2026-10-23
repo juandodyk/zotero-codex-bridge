@@ -155,6 +155,8 @@ types and rejects HTML pages mislabeled as PDFs.
   Without `--key`/`--id`, trash acts only when exactly one item is selected.
 - The bridge intentionally exposes no permanent-delete or arbitrary-JavaScript
   operation.
+- `self-update` replaces the bridge plugin itself. Run it only when the user
+  asks to install or update the bridge.
 - Duplicate detection is read-only. Do not merge duplicate records without a
   separate, explicit user request and a reviewed merge plan.
 - For batch changes, inspect a sample and state the scope before applying them.
@@ -166,5 +168,6 @@ types and rejects HTML pages mislabeled as PDFs.
 The bridge supports status, library listing, selected-item reads, item reads,
 search, recent items, single and batch updates, prepared item and attachment
 imports, item creation, recoverable trash and restore, collection
-listing/creation/update, and duplicate-candidate detection. Use `raw` for
+listing/creation/update, duplicate-candidate detection, and in-place
+self-update of the bridge plugin. Use `raw` for
 capabilities not wrapped by a dedicated CLI command.

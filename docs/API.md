@@ -102,3 +102,13 @@ answers immediately and reports `ready`. Every other action first waits for
 item and collection data to load, as Zotero's own local API does. If loading
 takes longer than 20 seconds, the request fails with HTTP 503 and error code
 `not_ready`, and nothing is changed.
+
+## Self-update
+
+`bridge.update` takes `{"path": "/absolute/.../zotero-codex-bridge-<version>.xpi"}`
+and installs that build over the running plugin through Firefox's
+`AddonManager`, as the Plugins window does, without restarting Zotero. It
+rejects XPIs for any other plugin ID and older versions; the same version is
+accepted only with `"allowSameVersion": true`. The response arrives before the
+swap (`"scheduled": true`); poll `status` until `bridgeVersion` changes. The
+CLI's `self-update` command and `scripts/deploy.sh` do this.

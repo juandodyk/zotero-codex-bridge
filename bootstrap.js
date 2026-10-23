@@ -4,6 +4,7 @@ const ZCB_ENDPOINT = "/codex/v1";
 const ZCB_TOKEN = "__CODEX_BRIDGE_TOKEN__";
 const ZCB_DATA_TYPES = ["collection", "item"];
 const ZCB_LOAD_TIMEOUT_MS = 20000;
+const ZCB_XPI_NAME = /^zotero-codex-bridge-[\w.-]+\.xpi$/;
 
 function zcbLog(message) {
 	Zotero.debug("Zotero Codex Bridge: " + message);
@@ -15,7 +16,7 @@ function install() {
 
 async function startup({ id, version, rootURI }) {
 	zcbLog(`starting ${version}`);
-	ZoteroCodexBridge = createBridge(version);
+	ZoteroCodexBridge = createBridge(version, id);
 	Zotero.Server.Endpoints[ZCB_ENDPOINT] = ZoteroCodexBridge.Endpoint;
 }
 
@@ -31,7 +32,7 @@ function uninstall() {
 	zcbLog("uninstalled");
 }
 
-function createBridge(version) {
+function createBridge(version, addonID) {
 	function jsonResponse(status, body) {
 		return [status, "application/json", JSON.stringify(body)];
 	}
@@ -260,7 +261,7 @@ function createBridge(version) {
 				"status", "libraries.list", "selection.get", "item.get", "items.get",
 				"items.search", "items.recent", "item.update", "items.update",
 				"item.create", "item.importPrepared", "items.trash", "items.restore", "collections.list",
-				"collection.create", "collection.update", "duplicates.find"
+				"collection.create", "collection.update", "duplicates.find", "bridge.update"
 			]
 		};
 	}
@@ -317,6 +318,42 @@ function createBridge(version) {
 			referrer: spec.referrer,
 			renameIfAllowedType: spec.renameIfAllowedType !== false
 		});
+	}
+
+	// Upgrades this plugin in place from a locally built XPI, the same way the
+	// Plugins window installs from a file; Zotero 7+ swaps it without a restart.
+	// Only this plugin's own ID is accepted, and never an older version.
+	async function updateBridge(input) {
+		let path = String(input.path || "");
+		let name = path.split("/").pop();
+		if (!path.startsWith("/") || !ZCB_XPI_NAME.test(name)) {
+			throw new Error("path must be an absolute path to a zotero-codex-bridge-<version>.xpi file");
+		}
+		let file = Zotero.File.pathToFile(path);
+		if (!file.exists()) throw new Error(`XPI not found: ${path}`);
+
+		let { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+		let install = await AddonManager.getInstallForFile(file);
+		if (!install || install.state !== AddonManager.STATE_DOWNLOADED || !install.addon) {
+			install?.cancel();
+			throw new Error(`Not a valid plugin XPI: ${path}`);
+		}
+		let { id, version: newVersion } = install.addon;
+		let comparison = Services.vc.compare(newVersion, version);
+		let problem = id !== addonID
+			? `XPI is for '${id}', not this plugin ('${addonID}')`
+			: comparison < 0 ? `Refusing to downgrade from ${version} to ${newVersion}`
+			: comparison === 0 && !input.allowSameVersion ? `Version ${version} is already installed; pass allowSameVersion to reinstall`
+			: null;
+		if (problem) {
+			install.cancel();
+			throw new Error(problem);
+		}
+		// Installing shuts this copy of the bridge down, so answer first.
+		Zotero.Promise.delay(250)
+			.then(() => install.install())
+			.catch(error => Zotero.logError(error));
+		return { scheduled: true, id, fromVersion: version, toVersion: newVersion };
 	}
 
 	async function dispatch(action, input) {
@@ -517,6 +554,9 @@ function createBridge(version) {
 				await collection.saveTx();
 				return { before, after: collectionJSON(collection) };
 			}
+
+			case "bridge.update":
+				return updateBridge(input);
 
 			case "duplicates.find": {
 				let libraryID = getLibraryID(input.libraryID);

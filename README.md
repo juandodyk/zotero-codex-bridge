@@ -29,6 +29,20 @@ The XPI is written to `build/zotero-codex-bridge-0.2.3.xpi`. To install it,
 open Zotero and choose **Tools → Plugins → Tools for all plugins → Install
 Plugin From File…**.
 
+Once a version with `bridge.update` (0.2.3 or later) is installed, later
+versions install into the running Zotero without a restart:
+
+```bash
+./scripts/deploy.sh          # build, then upgrade Zotero in place
+./scripts/deploy.sh --allow-same-version   # reinstall without bumping the version
+```
+
+`deploy.sh` waits until Zotero reports the new version. The bridge accepts only
+an XPI named `zotero-codex-bridge-<version>.xpi` that carries this plugin's own
+ID, and refuses downgrades. Because anyone holding the token can now install a
+new build of the plugin, the token is effectively permission to run code in
+Zotero; keep it owner-only.
+
 ## Install the skill
 
 ```bash
