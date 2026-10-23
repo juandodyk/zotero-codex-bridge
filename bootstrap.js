@@ -105,7 +105,10 @@ function createBridge(version) {
 			data
 		};
 		if (options.children) {
-			result.children = item.getAttachments().concat(item.getNotes());
+			result.children = item.getAttachments().concat(item.getNotes())
+				.map(id => Zotero.Items.get(id))
+				.filter(Boolean)
+				.map(child => itemJSON(child));
 		}
 		return result;
 	}
@@ -192,10 +195,64 @@ function createBridge(version) {
 			capabilities: [
 				"status", "libraries.list", "selection.get", "item.get", "items.get",
 				"items.search", "items.recent", "item.update", "items.update",
-				"item.create", "items.trash", "items.restore", "collections.list",
+				"item.create", "item.importPrepared", "items.trash", "items.restore", "collections.list",
 				"collection.create", "collection.update", "duplicates.find"
 			]
 		};
+	}
+
+	function attachmentSpec(value) {
+		let spec = requireObject(value, "attachment");
+		let sources = ["path", "url"].filter(field => spec[field]);
+		if (sources.length !== 1) {
+			throw new Error("Each attachment requires exactly one of 'path' or 'url'");
+		}
+		if (spec.contentType && !Zotero.Attachments.FIND_AVAILABLE_FILE_TYPES.includes(spec.contentType)) {
+			throw new Error(`Unsupported attachment content type '${spec.contentType}'`);
+		}
+		if (spec.url && !/^https?:\/\/[^\s]+$/.test(spec.url)) {
+			throw new Error(`Invalid attachment URL '${spec.url}'`);
+		}
+		return spec;
+	}
+
+	async function importAttachment(parent, spec) {
+		let options = {
+			libraryID: parent.libraryID,
+			parentItemID: parent.id,
+			title: spec.title,
+			contentType: spec.contentType,
+			fileBaseName: spec.fileBaseName
+		};
+		if (spec.path) {
+			let file;
+			try {
+				file = Zotero.File.pathToFile(spec.path);
+			}
+			catch (error) {
+				throw new Error(`Attachment path must be absolute: ${spec.path}`);
+			}
+			if (!file.exists()) {
+				throw new Error(`Attachment file not found: ${spec.path}`);
+			}
+			let detectedType = await Zotero.MIME.getMIMETypeFromFile(file);
+			if (!Zotero.Attachments.FIND_AVAILABLE_FILE_TYPES.includes(detectedType)) {
+				throw new Error(`Attachment file is '${detectedType}', not a supported PDF or EPUB`);
+			}
+			if (spec.contentType && spec.contentType !== detectedType) {
+				throw new Error(
+					`Attachment content type mismatch: expected '${spec.contentType}', detected '${detectedType}'`
+				);
+			}
+			options.contentType = detectedType;
+			return Zotero.Attachments.importFromFile({ ...options, file: spec.path });
+		}
+		return Zotero.Attachments.importFromURL({
+			...options,
+			url: spec.url,
+			referrer: spec.referrer,
+			renameIfAllowedType: spec.renameIfAllowedType !== false
+		});
 	}
 
 	async function dispatch(action, input) {
@@ -215,10 +272,14 @@ function createBridge(version) {
 			case "selection.get": {
 				let pane = Zotero.getActiveZoteroPane();
 				let items = pane?.getSelectedItems() || [];
-				let collection = pane?.getSelectedCollection() || null;
+				let collections = pane?.getSelectedCollections
+					? pane.getSelectedCollections()
+					: [pane?.getSelectedCollection()].filter(Boolean);
+				let collection = collections.length === 1 ? collections[0] : null;
 				return {
 					items: items.map(item => itemJSON(item, { children: !!input.children })),
-					collection: collection ? collectionJSON(collection) : null
+					collection: collection ? collectionJSON(collection) : null,
+					collections: collections.map(collectionJSON)
 				};
 			}
 
@@ -283,6 +344,53 @@ function createBridge(version) {
 				item.fromJSON(data, { strict: true });
 				await item.saveTx();
 				return itemJSON(item);
+			}
+
+			case "item.importPrepared": {
+				let data = requireObject(input.data, "data");
+				let attachments = input.attachments || [];
+				if (!Array.isArray(attachments)) throw new Error("attachments must be an array");
+				if (attachments.length > 10) throw new Error("At most 10 attachments are allowed per import");
+				attachments = attachments.map(attachmentSpec);
+
+				let libraryID = getLibraryID(input.libraryID);
+				let library = Zotero.Libraries.get(libraryID);
+				if (!library.editable) throw new Error(`Library '${library.name}' is not editable`);
+				if (attachments.length && !library.filesEditable) {
+					throw new Error(`Files cannot be added to library '${library.name}'`);
+				}
+
+				let itemType = data.itemType || "document";
+				if (["attachment", "note", "annotation"].includes(itemType)) {
+					throw new Error(`Prepared imports cannot create top-level '${itemType}' items`);
+				}
+				let item = new Zotero.Item(itemType);
+				item.libraryID = libraryID;
+				let itemData = { ...data };
+				delete itemData.collections;
+				item.fromJSON(itemData, { strict: true });
+				if (input.collections) {
+					if (!Array.isArray(input.collections)) throw new Error("collections must be an array");
+					item.setCollections(input.collections.map(ref => getCollection(ref, libraryID).id));
+				}
+				await item.saveTx();
+
+				let imported = [];
+				try {
+					for (let spec of attachments) {
+						imported.push(await importAttachment(item, spec));
+					}
+				}
+				catch (error) {
+					await Zotero.Items.trashTx([item.id]);
+					throw new Error(
+						`Attachment import failed; the new parent item was moved to Trash: ${error.message || error}`
+					);
+				}
+				return {
+					item: itemJSON(item),
+					attachments: imported.map(attachment => itemJSON(attachment))
+				};
 			}
 
 			case "items.trash": {

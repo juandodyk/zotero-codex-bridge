@@ -1,13 +1,22 @@
 ---
 name: zotero-direct
-description: Use the installed Zotero Codex Bridge for direct, efficient access to Zotero Desktop selections and library edits. Prefer this skill over the bundled Zotero plugin whenever the user asks to inspect, fix, organize, tag, move, search, deduplicate, or otherwise operate their Zotero library. Do not use Computer Use for Zotero unless the bridge is unavailable and the user explicitly approves UI automation.
+description: Use the installed Zotero Codex Bridge for direct library access and agent-reviewed prepared imports, with authorized Chrome retrieval for paywalled PDFs and the Zotero Connector only as a translator-specific fallback. Prefer this skill over any bundled Zotero plugin or connector whenever the user asks to inspect, import, fix, organize, tag, move, search, deduplicate, or otherwise operate their Zotero library. Do not use Computer Use for Zotero unless the bridge is unavailable and the user explicitly approves UI automation.
 ---
 
 # Zotero Direct
 
-Use the local Zotero Codex Bridge instead of UI automation or the bundled
+Use the local Zotero Codex Bridge instead of UI automation or any bundled
 Zotero plugin helper. The bridge operates through Zotero's native JavaScript
 data layer and shares Zotero's localhost server at `127.0.0.1:23119`.
+
+For paper imports, prefer an agent-reviewed prepared record: verify metadata
+against primary sources, retrieve the best accessible PDF, and use the bridge's
+`import-prepared` command so Zotero creates the bibliographic item and copies
+the attachment into managed storage. Use an already-authorized Chrome session
+for institutional or paywalled access, without extracting or forwarding
+cookies. Keep the Zotero Connector as a fallback when translator-specific
+metadata or attachment discovery is materially better and the toolbar popup can
+be operated by the user.
 
 Companion CLI:
 
@@ -38,6 +47,42 @@ locally with owner-only permissions and is loaded automatically by the CLI.
    explicitly asks to change them.
 5. Verify the returned `after` object and summarize the fields changed.
 
+## Saving a paper or webpage
+
+When the user provides a paper, DOI, or publisher URL and asks to save or
+download it to Zotero:
+
+1. Run `status`, then search Zotero by DOI and exact title before importing.
+   Do not create a provisional bibliographic record.
+2. Inspect `collections --json` and choose the narrowest suitable collection
+   based on the article's subject and the user's existing organization. Respect
+   corrections about which collection hierarchy the user actually uses.
+3. Inspect the canonical publisher page, DOI registry metadata, and an
+   authoritative repository record. Decide the correct Zotero item type and
+   prepare complete Zotero JSON. Prefer authoritative metadata over inferred
+   values; preserve accents and identifiers.
+4. Retrieve an accessible PDF. For open-access files, use the canonical
+   publisher or repository PDF. For paywalled papers, use the user's
+   already-authorized Chrome session, including their institutional access when
+   available. Never extract, persist, or transmit browser cookies or account
+   credentials.
+5. Confirm that the downloaded file is actually a PDF or EPUB rather than a
+   login/error page. Call `import-prepared` with the reviewed item JSON,
+   destination collection key, and absolute temporary attachment path.
+6. Search by DOI/title and read the complete imported record with `--children`.
+   Verify the item type, metadata, collection, and that the attachment has the
+   expected `contentType` and filename. Remove only the temporary download after
+   Zotero has successfully copied it into managed storage.
+7. If no reliable metadata/PDF path can be established, use the Zotero
+   Connector as a fallback. If its toolbar popup cannot be automated, leave the
+   page open and ask the user to click it once, then verify and correct the
+   result through the bridge.
+
+The efficient division of labor is: the agent for bibliographic judgment and
+authenticated retrieval; Zotero Direct for transactional creation, managed
+attachments, placement, and verification; the Connector for exceptional
+translator-specific fallbacks.
+
 ## Common commands
 
 ```bash
@@ -49,6 +94,11 @@ python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py selected --json
 python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py search "query" --limit 20 --json
 python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py get --key ABCD2345 --json
 python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py recent --limit 20 --json
+
+# Import a reviewed record with a Zotero-managed attachment
+python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py import-prepared \
+  --data @item.json --attachments @attachments.json \
+  --collection-key EFGH5678 --json
 
 # Patch the selected item; fields use Zotero API field names
 python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py update \
@@ -81,6 +131,14 @@ Supported keys:
 
 The bridge returns both `before` and `after` for updates.
 
+## Prepared import attachments
+
+`--attachments` is a JSON array. Each attachment must contain exactly one of an
+absolute local `path` or a public `url`, and may include `title`,
+`contentType`, and `fileBaseName`. Prefer a local temporary file for downloads
+that depend on authenticated browser access. The bridge detects local file
+types and rejects HTML pages mislabeled as PDFs.
+
 ## Safety
 
 - Reading, searching, metadata correction, tagging, and collection membership
@@ -96,6 +154,7 @@ The bridge returns both `before` and `after` for updates.
 ## Capabilities
 
 The bridge supports status, library listing, selected-item reads, item reads,
-search, recent items, single and batch updates, item creation, recoverable trash
-and restore, collection listing/creation/update, and duplicate-candidate
-detection. Use `raw` for capabilities not wrapped by a dedicated CLI command.
+search, recent items, single and batch updates, prepared item and attachment
+imports, item creation, recoverable trash and restore, collection
+listing/creation/update, and duplicate-candidate detection. Use `raw` for
+capabilities not wrapped by a dedicated CLI command.

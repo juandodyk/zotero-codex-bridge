@@ -1,11 +1,11 @@
 # Zotero Codex Bridge
 
-Direct, authenticated access from Codex to Zotero Desktop without UI
-automation. The repository contains:
+Direct, authenticated access from coding agents (Codex and Claude Code) to
+Zotero Desktop without UI automation. The repository contains:
 
-- a Zotero 9 extension that registers `http://127.0.0.1:23119/codex/v1`;
+- a Zotero 9–10 extension that registers `http://127.0.0.1:23119/codex/v1`;
 - a Python CLI for stable, scriptable bridge operations;
-- a Codex skill that teaches agents to prefer the bridge over UI automation;
+- a `zotero-direct` agent skill that teaches agents to prefer the bridge over UI automation;
 - build and skill-install scripts.
 
 ## Security model
@@ -25,17 +25,20 @@ headers and browser-origin requests.
 ./scripts/build.sh
 ```
 
-The XPI is written to `build/zotero-codex-bridge-0.1.0.xpi`. To install it,
+The XPI is written to `build/zotero-codex-bridge-0.2.1.xpi`. To install it,
 open Zotero and choose **Tools → Plugins → Tools for all plugins → Install
 Plugin From File…**.
 
-## Install the Codex skill
+## Install the skill
 
 ```bash
 ./scripts/install-skill.sh
 ```
 
-Restart Codex after first installing or changing the skill so it is rediscovered.
+This installs the skill for both Codex (`~/.codex/skills`) and Claude Code
+(`~/.claude/skills`), rewriting the CLI paths for each. Both share the token at
+`~/.codex/zotero-bridge-token`. Restart Codex, or start a new Claude Code
+session, after first installing or changing the skill so it is rediscovered.
 
 ## CLI
 
@@ -43,6 +46,36 @@ Restart Codex after first installing or changing the skill so it is rediscovered
 python3 skill/scripts/zotero_bridge.py status
 python3 skill/scripts/zotero_bridge.py selected --json
 python3 skill/scripts/zotero_bridge.py search "trade policy" --json
+python3 skill/scripts/zotero_bridge.py import-prepared \
+  --data @item.json \
+  --attachments @attachments.json \
+  --collection-key SVVCIKZ3 \
+  --json
 ```
 
 See `skill/SKILL.md` for the full workflow and safety rules.
+
+## Prepared imports
+
+`import-prepared` creates a reviewed bibliographic record and optionally imports
+PDF or EPUB attachments into Zotero-managed storage. Metadata discovery and
+authenticated retrieval happen outside the bridge; the bridge receives only
+the final Zotero item JSON and either an absolute local path or a public URL for
+each attachment. This keeps browser session cookies and institutional
+credentials out of Zotero and the bridge.
+
+Example `attachments.json`:
+
+```json
+[
+  {
+    "path": "/absolute/path/to/paper.pdf",
+    "title": "Full Text PDF",
+    "contentType": "application/pdf"
+  }
+]
+```
+
+The bridge detects the local file type and rejects login pages or other HTML
+mistaken for PDFs. If an attachment fails, the newly created parent is moved
+to Zotero's Trash so the failed import remains recoverable.

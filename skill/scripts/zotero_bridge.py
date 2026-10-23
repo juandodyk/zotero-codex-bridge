@@ -22,6 +22,12 @@ class BridgeError(RuntimeError):
 
 
 def read_json(value: str, label: str) -> Any:
+    if value.startswith("@"):
+        path = Path(value[1:]).expanduser()
+        try:
+            value = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise BridgeError(f"Cannot read {label} JSON from {path}: {exc}") from exc
     try:
         return json.loads(value)
     except json.JSONDecodeError as exc:
@@ -124,6 +130,12 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument("--library-id", type=int)
     update.add_argument("--patch", required=True)
 
+    import_prepared = command("import-prepared")
+    import_prepared.add_argument("--data", required=True, help="Zotero item JSON or @path")
+    import_prepared.add_argument("--attachments", default="[]", help="Attachment JSON array or @path")
+    import_prepared.add_argument("--collection-key", action="append", default=[])
+    import_prepared.add_argument("--library-id", type=int)
+
     collections = command("collections")
     collections.add_argument("--library-id", type=int)
 
@@ -172,6 +184,16 @@ def main() -> int:
         result = call("items.recent", {"libraryID": args.library_id, "limit": args.limit})
     elif args.command == "update":
         result = call("item.update", {"item": item_ref(args), "patch": read_json(args.patch, "--patch")})
+    elif args.command == "import-prepared":
+        attachments = read_json(args.attachments, "--attachments")
+        if not isinstance(attachments, list):
+            raise BridgeError("--attachments must be a JSON array")
+        result = call("item.importPrepared", {
+            "data": read_json(args.data, "--data"),
+            "attachments": attachments,
+            "collections": [{"key": key} for key in args.collection_key],
+            "libraryID": args.library_id,
+        })
     elif args.command == "collections":
         result = call("collections.list", {"libraryID": args.library_id})
     elif args.command == "duplicates":

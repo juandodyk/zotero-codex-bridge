@@ -16,6 +16,46 @@ include selection and item reads, search, recent items, single and batch
 updates, item creation, recoverable trash/restore, collection management, and
 duplicate-candidate detection.
 
+`selection.get` returns selected `items` and a `collections` array. The legacy
+`collection` field contains the selected collection only when exactly one
+collection is selected; otherwise it is `null`. Zotero 10 can select multiple
+collections at once, so callers should use `collections` for the full selection.
+
+## Prepared item import
+
+`item.importPrepared` accepts reviewed Zotero JSON, explicit collection
+references, and up to ten PDF or EPUB attachments:
+
+```json
+{
+  "action": "item.importPrepared",
+  "input": {
+    "data": {
+      "itemType": "report",
+      "title": "Example report",
+      "creators": [
+        {"creatorType": "author", "firstName": "Ada", "lastName": "Lovelace"}
+      ],
+      "date": "2026",
+      "url": "https://example.edu/report"
+    },
+    "collections": [{"key": "ABCD2345"}],
+    "attachments": [
+      {
+        "path": "/absolute/path/report.pdf",
+        "title": "Full Text PDF",
+        "contentType": "application/pdf"
+      }
+    ]
+  }
+}
+```
+
+Each attachment must specify exactly one of `path` or `url`. Local paths must
+be absolute. URL imports use Zotero's downloader and do not inherit cookies
+from Chrome; for institutional access, download through an already-authorized
+browser session and pass the resulting temporary file path.
+
 ## Item update patches
 
 `item.update` accepts an optional item reference (omitting it means the single
