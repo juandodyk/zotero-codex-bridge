@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import sys
@@ -15,6 +16,10 @@ from typing import Any
 
 DEFAULT_URL = "http://127.0.0.1:23119/codex/v1"
 DEFAULT_TOKEN_FILE = Path.home() / ".codex" / "zotero-bridge-token"
+DEFAULT_TIMEOUT = 30
+# Attachment imports can take minutes, and Zotero keeps going after a client timeout.
+IMPORT_TIMEOUT = 600
+SEARCH_MODES = ["titleCreatorYear", "fields", "everything"]
 
 
 class BridgeError(RuntimeError):
@@ -45,7 +50,7 @@ def token() -> str:
         raise BridgeError(f"Cannot read bridge token at {token_file}: {exc}") from exc
 
 
-def call(action: str, input_data: dict[str, Any] | None = None) -> Any:
+def call(action: str, input_data: dict[str, Any] | None = None, timeout: float = DEFAULT_TIMEOUT) -> Any:
     url = os.environ.get("ZOTERO_CODEX_BRIDGE_URL", DEFAULT_URL)
     body = json.dumps({"action": action, "input": input_data or {}}).encode("utf-8")
     request = urllib.request.Request(
@@ -55,11 +60,11 @@ def call(action: str, input_data: dict[str, Any] | None = None) -> Any:
         headers={
             "Content-Type": "application/json",
             "X-Codex-Zotero-Token": token(),
-            "User-Agent": "Zotero-Codex-Bridge-CLI/0.1",
+            "User-Agent": "Zotero-Codex-Bridge-CLI/0.2",
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         text = exc.read().decode("utf-8", errors="replace")
@@ -70,6 +75,18 @@ def call(action: str, input_data: dict[str, Any] | None = None) -> Any:
             message = text or str(exc)
         raise BridgeError(f"Bridge request failed ({exc.code}): {message}") from exc
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if isinstance(reason, TimeoutError):
+            raise BridgeError(
+                f"Bridge request '{action}' timed out after {timeout:g}s. Zotero may still be "
+                "completing it; check the library (for example, search by DOI or title) "
+                "before retrying."
+            ) from exc
+        if isinstance(reason, PermissionError) or getattr(reason, "errno", None) in (errno.EPERM, errno.EACCES):
+            raise BridgeError(
+                "Local network access to the bridge was denied by the environment "
+                f"(likely an agent sandbox), not by Zotero: {reason}. Zotero's state is unknown."
+            ) from exc
         raise BridgeError(
             "Zotero Codex Bridge is unavailable. Ensure Zotero Desktop is running "
             f"and the extension is enabled: {exc}"
@@ -93,7 +110,7 @@ def item_ref(args: argparse.Namespace) -> dict[str, Any] | None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+    parser.add_argument("--json", action="store_true", help="Accepted for compatibility; output is always JSON")
     sub = parser.add_subparsers(dest="command", required=True)
 
     def command(name: str) -> argparse.ArgumentParser:
@@ -116,7 +133,12 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("query")
     search.add_argument("--library-id", type=int)
     search.add_argument("--limit", type=int, default=50)
-    search.add_argument("--mode", choices=["titleCreatorYear", "everything"], default="titleCreatorYear")
+    search.add_argument(
+        "--mode",
+        choices=SEARCH_MODES,
+        default="titleCreatorYear",
+        help="Use 'fields' to match DOI, ISBN, URL, and other fields",
+    )
     search.add_argument("--tag")
     search.add_argument("--item-type")
 
@@ -193,7 +215,7 @@ def main() -> int:
             "attachments": attachments,
             "collections": [{"key": key} for key in args.collection_key],
             "libraryID": args.library_id,
-        })
+        }, timeout=IMPORT_TIMEOUT)
     elif args.command == "collections":
         result = call("collections.list", {"libraryID": args.library_id})
     elif args.command == "duplicates":
@@ -207,14 +229,12 @@ def main() -> int:
         ref = item_ref(args)
         result = call("items.restore", {"items": [ref] if ref else None})
     elif args.command == "raw":
-        result = call(args.action, read_json(args.input, "--input"))
+        timeout = IMPORT_TIMEOUT if args.action == "item.importPrepared" else DEFAULT_TIMEOUT
+        result = call(args.action, read_json(args.input, "--input"), timeout=timeout)
     else:
         parser.error("Unknown command")
 
-    if args.json:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-    else:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 

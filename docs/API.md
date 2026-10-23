@@ -78,3 +78,19 @@ selected item) and a patch:
 
 Updates return both `before` and `after` objects. Refer to `skill/SKILL.md` for
 field semantics and operational safety.
+
+`items.update` takes up to 100 `{item, patch}` pairs. Every item reference and
+patch is resolved and checked before any item is saved, so an invalid entry
+changes nothing. If a save still fails partway, the error names the failing
+index and the keys of the items already saved.
+
+## Search modes
+
+`items.search` accepts `mode`: `titleCreatorYear` (default), `fields` (all
+fields and tags, including DOI, ISBN, URL, and Extra), or `everything` (also
+full text and notes). Look up DOIs with `fields`.
+
+## Trash
+
+`items.trash` with explicit `items` trashes exactly those items. Without them,
+it trashes the selected item only when exactly one item is selected.

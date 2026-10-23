@@ -140,8 +140,50 @@ function createBridge(version) {
 		return collection;
 	}
 
-	async function applyPatch(item, patch) {
+	// Checks everything that can be checked without mutating the item, so a
+	// batch can fail before any item is saved.
+	function validatePatch(item, patch) {
 		requireObject(patch, "patch");
+		if (patch.itemType !== undefined && !Zotero.ItemTypes.getID(patch.itemType)) {
+			throw new Error(`Unknown itemType '${patch.itemType}'`);
+		}
+		if (patch.fields !== undefined) {
+			requireObject(patch.fields, "patch.fields");
+			for (let field of Object.keys(patch.fields)) {
+				if (!Zotero.ItemFields.getID(field)) throw new Error(`Unknown item field '${field}'`);
+			}
+		}
+		for (let name of ["tagsAdd", "tagsRemove", "collectionsAdd", "collectionsRemove"]) {
+			if (patch[name] !== undefined && !Array.isArray(patch[name])) {
+				throw new Error(`patch.${name} must be an array`);
+			}
+		}
+		for (let ref of (patch.collectionsAdd || []).concat(patch.collectionsRemove || [])) {
+			getCollection(ref, item.libraryID);
+		}
+	}
+
+	async function applyPatch(item, patch) {
+		validatePatch(item, patch);
+		try {
+			setPatch(item, patch);
+			await item.saveTx();
+		}
+		catch (error) {
+			// Drop unsaved in-memory changes so the cached item matches the database.
+			if (item.id) {
+				try {
+					await item.reload(null, true);
+				}
+				catch (reloadError) {
+					Zotero.logError(reloadError);
+				}
+			}
+			throw error;
+		}
+	}
+
+	function setPatch(item, patch) {
 		if (patch.itemType !== undefined) {
 			let typeID = Zotero.ItemTypes.getID(patch.itemType);
 			if (!typeID) throw new Error(`Unknown itemType '${patch.itemType}'`);
@@ -182,8 +224,6 @@ function createBridge(version) {
 			for (let ref of patch.collectionsRemove || []) collections.delete(getCollection(ref, item.libraryID).id);
 			item.setCollections([...collections]);
 		}
-
-		await item.saveTx();
 	}
 
 	async function actionStatus() {
@@ -327,11 +367,30 @@ function createBridge(version) {
 				let updates = input.updates || [];
 				if (!Array.isArray(updates) || !updates.length) throw new Error("updates must be a non-empty array");
 				if (updates.length > 100) throw new Error("At most 100 updates are allowed per request");
+				let items = [];
+				for (let [index, update] of updates.entries()) {
+					try {
+						let item = await getItem(update?.item, { allowSelected: false });
+						validatePatch(item, update.patch);
+						items.push(item);
+					}
+					catch (error) {
+						throw new Error(`Update ${index} is invalid; no items were changed: ${error.message || error}`);
+					}
+				}
 				let results = [];
-				for (let update of updates) {
-					let item = await getItem(update.item, { allowSelected: false });
+				for (let [index, item] of items.entries()) {
 					let before = itemJSON(item);
-					await applyPatch(item, update.patch);
+					try {
+						await applyPatch(item, updates[index].patch);
+					}
+					catch (error) {
+						let applied = results.map(result => result.after.key);
+						throw new Error(
+							`Update ${index} (item ${item.key}) failed after ${applied.length} item(s) were saved`
+							+ `${applied.length ? ` [${applied.join(", ")}]` : ""}: ${error.message || error}`
+						);
+					}
 					results.push({ before, after: itemJSON(item) });
 				}
 				return results;
@@ -394,8 +453,8 @@ function createBridge(version) {
 			}
 
 			case "items.trash": {
-				let items = await getItems(input.items);
-				if (!items.length) throw new Error("No items selected");
+				// Without explicit refs, trash only a single selected item, never a whole selection.
+				let items = input.items?.length ? await getItems(input.items) : [await getItem(null)];
 				await Zotero.Items.trashTx(items.map(item => item.id));
 				return items.map(item => ({ id: item.id, key: item.key, deleted: true }));
 			}

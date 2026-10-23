@@ -57,7 +57,9 @@ class ImportPreparedCommandTests(unittest.TestCase):
         ):
             self.assertEqual(zotero_bridge.main(), 0)
 
-        call.assert_called_once_with("item.importPrepared", expected)
+        call.assert_called_once_with(
+            "item.importPrepared", expected, timeout=zotero_bridge.IMPORT_TIMEOUT
+        )
         rendered = json.loads(output.call_args.args[0])
         self.assertEqual(rendered["item"]["key"], "ITEMKEY")
 
@@ -76,6 +78,56 @@ class ImportPreparedCommandTests(unittest.TestCase):
                 "--attachments must be a JSON array",
             ):
                 zotero_bridge.main()
+
+
+class SearchCommandTests(unittest.TestCase):
+    def test_fields_mode_for_doi(self):
+        argv = [str(CLI_PATH), "search", "10.1234/abcd", "--mode", "fields"]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(zotero_bridge, "call", return_value=[]) as call,
+            mock.patch("builtins.print"),
+        ):
+            self.assertEqual(zotero_bridge.main(), 0)
+        self.assertEqual(call.call_args.args[1]["mode"], "fields")
+
+
+class CallErrorTests(unittest.TestCase):
+    def call_with(self, error, **kwargs):
+        with (
+            mock.patch.object(zotero_bridge, "token", return_value="t"),
+            mock.patch.object(zotero_bridge.urllib.request, "urlopen", side_effect=error),
+        ):
+            with self.assertRaises(zotero_bridge.BridgeError) as raised:
+                zotero_bridge.call("item.importPrepared", {}, **kwargs)
+        return str(raised.exception)
+
+    def test_timeout_says_zotero_may_still_be_working(self):
+        message = self.call_with(TimeoutError("timed out"), timeout=600)
+        self.assertIn("timed out after 600s", message)
+        self.assertIn("before retrying", message)
+
+    def test_wrapped_connect_timeout(self):
+        message = self.call_with(zotero_bridge.urllib.error.URLError(TimeoutError("timed out")))
+        self.assertIn("timed out", message)
+
+    def test_sandbox_permission_error(self):
+        error = zotero_bridge.urllib.error.URLError(PermissionError(1, "Operation not permitted"))
+        self.assertIn("sandbox", self.call_with(error))
+
+    def test_connection_refused_is_unavailable(self):
+        error = zotero_bridge.urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
+        self.assertIn("unavailable", self.call_with(error))
+
+    def test_import_uses_long_timeout(self):
+        argv = [str(CLI_PATH), "import-prepared", "--data", '{"itemType":"report"}']
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(zotero_bridge, "call", return_value={}) as call,
+            mock.patch("builtins.print"),
+        ):
+            zotero_bridge.main()
+        self.assertEqual(call.call_args.kwargs["timeout"], zotero_bridge.IMPORT_TIMEOUT)
 
 
 if __name__ == "__main__":

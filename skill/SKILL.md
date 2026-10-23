@@ -52,8 +52,10 @@ locally with owner-only permissions and is loaded automatically by the CLI.
 When the user provides a paper, DOI, or publisher URL and asks to save or
 download it to Zotero:
 
-1. Run `status`, then search Zotero by DOI and exact title before importing.
-   Do not create a provisional bibliographic record.
+1. Run `status`, then search Zotero by DOI with `--mode fields` and by exact
+   title before importing. The default search mode matches only title, creator,
+   and year, so it never finds a DOI. Do not create a provisional bibliographic
+   record.
 2. Inspect `collections --json` and choose the narrowest suitable collection
    based on the article's subject and the user's existing organization. Respect
    corrections about which collection hierarchy the user actually uses.
@@ -68,8 +70,10 @@ download it to Zotero:
    credentials.
 5. Confirm that the downloaded file is actually a PDF or EPUB rather than a
    login/error page. Call `import-prepared` with the reviewed item JSON,
-   destination collection key, and absolute temporary attachment path.
-6. Search by DOI/title and read the complete imported record with `--children`.
+   destination collection key, and absolute temporary attachment path. If the
+   CLI reports a timeout or a sandbox/permission error, Zotero may still have
+   created the item: search by DOI and title before retrying.
+6. Search by DOI (`--mode fields`) or title and read the complete imported record with `--children`.
    Verify the item type, metadata, collection, and that the attachment has the
    expected `contentType` and filename. Remove only the temporary download after
    Zotero has successfully copied it into managed storage.
@@ -92,6 +96,7 @@ python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py selected --json
 
 # Search and retrieve
 python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py search "query" --limit 20 --json
+python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py search "10.1234/abcd" --mode fields --json
 python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py get --key ABCD2345 --json
 python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py recent --limit 20 --json
 
@@ -145,11 +150,14 @@ types and rejects HTML pages mislabeled as PDFs.
   changes may proceed when the user asks for them.
 - Treat `items.trash` as recoverable deletion. Use the CLI's `--yes` gate and
   only when the user explicitly asked to remove or trash the exact item(s).
+  Without `--key`/`--id`, trash acts only when exactly one item is selected.
 - The bridge intentionally exposes no permanent-delete or arbitrary-JavaScript
   operation.
 - Duplicate detection is read-only. Do not merge duplicate records without a
   separate, explicit user request and a reviewed merge plan.
 - For batch changes, inspect a sample and state the scope before applying them.
+  `items.update` resolves and checks every patch before saving any; if a save
+  still fails midway, the error lists the item keys already updated.
 
 ## Capabilities
 
