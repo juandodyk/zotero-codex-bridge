@@ -55,6 +55,50 @@ class AttachCommandTests(unittest.TestCase):
                 zotero_bridge.main()
 
 
+def run_cli(*args):
+    with (
+        mock.patch.object(sys, "argv", [str(CLI_PATH), *args]),
+        mock.patch.object(zotero_bridge, "call", return_value={}) as call,
+        mock.patch("builtins.print"),
+    ):
+        zotero_bridge.main()
+    return call
+
+
+class ShowSearchRenameCommandTests(unittest.TestCase):
+    def test_show_selects_given_keys(self):
+        call = run_cli("show", "--key", "AAAA1111", "--key", "BBBB2222", "--in-library")
+        call.assert_called_once_with("items.select", {
+            "items": [{"key": "AAAA1111"}, {"key": "BBBB2222"}],
+            "inLibraryRoot": True,
+        })
+
+    def test_show_requires_a_ref(self):
+        with self.assertRaisesRegex(zotero_bridge.BridgeError, "requires --key or --id"):
+            run_cli("show")
+
+    def test_search_lists_a_collection_without_a_query(self):
+        call = run_cli("search", "--collection-key", "COLL1234", "--recursive")
+        input_data = call.call_args.args[1]
+        self.assertIsNone(input_data["query"])
+        self.assertEqual(input_data["collection"], {"key": "COLL1234"})
+        self.assertTrue(input_data["recursive"])
+
+    def test_recursive_requires_a_collection(self):
+        with self.assertRaisesRegex(zotero_bridge.BridgeError, "--recursive requires --collection-key"):
+            run_cli("search", "--recursive")
+
+    def test_rename_defaults_to_selection(self):
+        call = run_cli("rename-attachments", "--dry-run")
+        call.assert_called_once_with("attachments.rename", {"items": None, "dryRun": True})
+
+    def test_rename_given_keys(self):
+        call = run_cli("rename-attachments", "--key", "AAAA1111", "--library-id", "2")
+        call.assert_called_once_with(
+            "attachments.rename", {"items": [{"key": "AAAA1111", "libraryID": 2}], "dryRun": False}
+        )
+
+
 class ImportPreparedCommandTests(unittest.TestCase):
     def test_builds_import_request(self):
         argv = [

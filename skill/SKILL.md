@@ -121,6 +121,16 @@ python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py update \
 python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py update --key ABCD2345 \
   --patch '{"tagsAdd":["reviewed"],"collectionsAdd":[{"key":"EFGH5678"}]}' --json
 
+# List a collection (top-level items; --recursive includes subcollections)
+python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py search --collection-key EFGH5678 --limit 100 --json
+
+# Show items to the user in the Zotero window
+python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py show --key ABCD2345 --json
+
+# Rename attachment files from parent metadata (preview first; omit --key for the selection)
+python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py rename-attachments --key ABCD2345 --dry-run --json
+python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py rename-attachments --key ABCD2345 --json
+
 # Collections and duplicate candidates
 python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py collections --json
 python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py duplicates --limit 25 --json
@@ -158,6 +168,17 @@ the item's children with `get --children` first so you do not add a duplicate
 file. If an attachment in the request fails, the ones it already added are
 moved to the Trash and the parent is left unchanged.
 
+Imports and `attach` keep the downloaded filename. To give files Zotero's
+standard names (the library's file-renaming template), run
+`rename-attachments --key <parent> --dry-run`, then without `--dry-run`.
+
+## Pointing the user at items
+
+After creating, fixing, or finding items the user will want to look at, `show
+--key ...` selects them in the Zotero window. It moves the user's current
+selection and may switch collection, so use it when it helps the user, not for
+the agent's own lookups.
+
 ## Safety
 
 - Reading, searching, metadata correction, tagging, and collection membership
@@ -167,6 +188,9 @@ moved to the Trash and the parent is left unchanged.
   Without `--key`/`--id`, trash acts only when exactly one item is selected.
 - The bridge intentionally exposes no permanent-delete or arbitrary-JavaScript
   operation.
+- `rename-attachments` renames stored files only (not linked files) and never
+  overwrites. For more than a few items, run it with `--dry-run` and state the
+  planned names before applying it.
 - `self-update` replaces the bridge plugin itself. Run it only when the user
   asks to install or update the bridge.
 - Duplicate detection is read-only. Do not merge duplicate records without a
@@ -179,7 +203,8 @@ moved to the Trash and the parent is left unchanged.
 
 The bridge supports status, library listing, selected-item reads, item reads,
 search, recent items, single and batch updates, prepared item and attachment
-imports, attaching files to existing items, item creation, recoverable trash and restore, collection
+imports, attaching files to existing items, renaming attachment files,
+selecting items in the Zotero window, item creation, recoverable trash and restore, collection
 listing/creation/update, duplicate-candidate detection, and in-place
 self-update of the bridge plugin. Use `raw` for
 capabilities not wrapped by a dedicated CLI command.

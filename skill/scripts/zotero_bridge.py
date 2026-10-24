@@ -130,6 +130,16 @@ def item_ref(args: argparse.Namespace) -> dict[str, Any] | None:
     return None
 
 
+def item_refs(args: argparse.Namespace) -> list[dict[str, Any]]:
+    refs: list[dict[str, Any]] = []
+    for key in args.key:
+        ref: dict[str, Any] = {"key": key}
+        if args.library_id is not None:
+            ref["libraryID"] = args.library_id
+        refs.append(ref)
+    return refs + [{"id": item_id} for item_id in args.id]
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="Accepted for compatibility; output is always JSON")
@@ -152,8 +162,10 @@ def build_parser() -> argparse.ArgumentParser:
     get.add_argument("--children", action="store_true")
 
     search = command("search")
-    search.add_argument("query")
+    search.add_argument("query", nargs="?", help="Omit to list top-level items, e.g. of a collection")
     search.add_argument("--library-id", type=int)
+    search.add_argument("--collection-key", help="Only items in this collection")
+    search.add_argument("--recursive", action="store_true", help="With --collection-key, include subcollections")
     search.add_argument("--limit", type=int, default=50)
     search.add_argument(
         "--mode",
@@ -185,6 +197,18 @@ def build_parser() -> argparse.ArgumentParser:
     attach.add_argument("--id", type=int)
     attach.add_argument("--library-id", type=int)
     attach.add_argument("--attachments", required=True, help="Attachment JSON array or @path")
+
+    show = command("show")
+    show.add_argument("--key", action="append", default=[])
+    show.add_argument("--id", type=int, action="append", default=[])
+    show.add_argument("--library-id", type=int)
+    show.add_argument("--in-library", action="store_true", help="Show in the library root, not the current collection")
+
+    rename = command("rename-attachments")
+    rename.add_argument("--key", action="append", default=[], help="Attachment or parent item key; omit for the selection")
+    rename.add_argument("--id", type=int, action="append", default=[])
+    rename.add_argument("--library-id", type=int)
+    rename.add_argument("--dry-run", action="store_true", help="Report the new names without renaming")
 
     collections = command("collections")
     collections.add_argument("--library-id", type=int)
@@ -226,6 +250,8 @@ def main() -> int:
     elif args.command == "get":
         result = call("item.get", {"item": item_ref(args), "children": args.children})
     elif args.command == "search":
+        if args.recursive and not args.collection_key:
+            raise BridgeError("--recursive requires --collection-key")
         result = call("items.search", {
             "query": args.query,
             "libraryID": args.library_id,
@@ -233,6 +259,8 @@ def main() -> int:
             "mode": args.mode,
             "tag": args.tag,
             "itemType": args.item_type,
+            "collection": {"key": args.collection_key} if args.collection_key else None,
+            "recursive": args.recursive,
         })
     elif args.command == "recent":
         result = call("items.recent", {"libraryID": args.library_id, "limit": args.limit})
@@ -256,6 +284,13 @@ def main() -> int:
             "item": item_ref(args),
             "attachments": attachments,
         }, timeout=IMPORT_TIMEOUT)
+    elif args.command == "show":
+        refs = item_refs(args)
+        if not refs:
+            raise BridgeError("show requires --key or --id")
+        result = call("items.select", {"items": refs, "inLibraryRoot": args.in_library})
+    elif args.command == "rename-attachments":
+        result = call("attachments.rename", {"items": item_refs(args) or None, "dryRun": args.dry_run})
     elif args.command == "collections":
         result = call("collections.list", {"libraryID": args.library_id})
     elif args.command == "duplicates":

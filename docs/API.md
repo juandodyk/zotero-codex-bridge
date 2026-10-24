@@ -78,6 +78,30 @@ annotations, and trashed items are rejected as parents. The parent is never
 modified; if an attachment fails, the ones this request already added are moved
 to the Trash.
 
+## Show items in Zotero
+
+`items.select` selects `items` (or a single `item`) in the main Zotero window,
+like "Show in Library": it stays in the current collection when the items are
+visible there and otherwise switches to their library. `"inLibraryRoot": true`
+always switches to the library root. All items must be in one library. The
+result lists the keys `selected` and `notSelected`, and the `collections` now
+selected.
+
+## Rename attachment files
+
+`attachments.rename` renames files from their parent's metadata, as Zotero's
+"Rename File from Parent Metadata" does, using the library's file-renaming
+template. `items` may name child attachments or regular items (meaning all of
+their stored file attachments); omitting it uses the selected items. With
+`"dryRun": true` nothing changes. Linked files, linked URLs, and web snapshots
+are skipped; existing files are never overwritten (a numeric suffix is added
+instead), and an attachment title that matched the old filename is reset.
+Each result entry has `key`, `parentKey`, `oldName`, `newName`, and `status`:
+`planned`, `renamed`, `unchanged`, `skipped`, or `failed` (with `reason`).
+A dry run does not add suffixes, so two attachments of one item can show the
+same `newName`; when applied, the second gets a suffix.
+Notes and top-level attachments are rejected before anything is renamed.
+
 ## Item update patches
 
 `item.update` accepts an optional item reference (omitting it means the single
@@ -110,7 +134,9 @@ index and the keys of the items already saved.
 
 `items.search` accepts `mode`: `titleCreatorYear` (default), `fields` (all
 fields and tags, including DOI, ISBN, URL, and Extra), or `everything` (also
-full text and notes). Look up DOIs with `fields`.
+full text and notes). Look up DOIs with `fields`. Without `query`, it lists
+top-level items, optionally filtered by `collection` (add `"recursive": true` to
+include subcollections), `tag`, or `itemType`.
 
 ## Trash
 

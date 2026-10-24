@@ -261,7 +261,8 @@ function createBridge(version, addonID) {
 				"status", "libraries.list", "selection.get", "item.get", "items.get",
 				"items.search", "items.recent", "item.update", "items.update",
 				"item.create", "item.importPrepared", "item.attach", "items.trash", "items.restore", "collections.list",
-				"collection.create", "collection.update", "duplicates.find", "bridge.update"
+				"collection.create", "collection.update", "duplicates.find", "items.select",
+				"attachments.rename", "bridge.update"
 			]
 		};
 	}
@@ -329,6 +330,105 @@ function createBridge(version, addonID) {
 			referrer: spec.referrer,
 			renameIfAllowedType: spec.renameIfAllowedType !== false
 		});
+	}
+
+	// Selects items in the main window, switching collection or library if they
+	// are not visible in the current view, as "Show in Library" does.
+	async function selectItems(input) {
+		let pane = Zotero.getActiveZoteroPane();
+		if (!pane) throw new Error("No Zotero window is open");
+		if (!input.items?.length && !input.item) throw new Error("items.select requires item or items");
+		let items = input.items?.length ? await getItems(input.items) : [await getItem(input.item, { allowSelected: false })];
+		if (items.length > 100) throw new Error("At most 100 items can be selected per request");
+		if (new Set(items.map(item => item.libraryID)).size > 1) {
+			throw new Error("Items from different libraries cannot be selected together");
+		}
+		await pane.selectItems(items.map(item => item.id), { inLibraryRoot: !!input.inLibraryRoot });
+		Zotero.getMainWindow()?.focus();
+		let selected = new Set(pane.getSelectedItems().map(item => item.id));
+		return {
+			selected: items.filter(item => selected.has(item.id)).map(item => item.key),
+			notSelected: items.filter(item => !selected.has(item.id)).map(item => item.key),
+			collections: (pane.getSelectedCollections?.() || []).map(collectionJSON)
+		};
+	}
+
+	// Attachments to rename for a reference: the attachment itself, or every
+	// stored file attachment of a regular item.
+	function renameTargets(item) {
+		if (item.isRegularItem()) {
+			return item.getAttachments()
+				.map(id => Zotero.Items.get(id))
+				.filter(child => child && !child.deleted && child.isStoredFileAttachment() && !child.isSnapshotAttachment());
+		}
+		if (!item.isAttachment() || item.isTopLevelItem()) {
+			throw new Error(`Item ${item.key} is neither a regular item nor a child attachment`);
+		}
+		return [item];
+	}
+
+	// Mirrors Zotero's "Rename File from Parent Metadata", using the library's
+	// file-renaming template, and never overwrites an existing file.
+	async function renameAttachment(attachment, dryRun) {
+		let entry = { key: attachment.key, parentKey: attachment.parentKey, oldName: attachment.attachmentFilename };
+		if (!attachment.isStoredFileAttachment()) {
+			return { ...entry, status: "skipped", reason: "only files in Zotero storage are renamed, not linked files or URLs" };
+		}
+		if (attachment.isSnapshotAttachment()) {
+			return { ...entry, status: "skipped", reason: "web snapshots are not renamed" };
+		}
+		let parent = attachment.parentItem;
+		let path = await attachment.getFilePathAsync();
+		let baseName = Zotero.Attachments.getFileBaseNameFromItem(parent, { attachmentTitle: attachment.getField("title") });
+		let ext = path
+			? (Zotero.Attachments.getCorrectFileExtension?.(attachment) ?? Zotero.File.getExtension(path))
+			: (entry.oldName.match(/\.([^.]+)$/)?.[1] || "");
+		entry.newName = baseName + (ext ? "." + ext : "");
+		entry.filePresent = !!path;
+		if (entry.newName === entry.oldName) return { ...entry, status: "unchanged" };
+		if (dryRun) return { ...entry, status: "planned" };
+
+		let oldBaseName = entry.oldName.replace(/\.[^.]+$/, "");
+		if (path) {
+			// Positional booleans (overwrite=false, unique=true) work across Zotero versions.
+			let renamed = await attachment.renameAttachmentFile(entry.newName, false, true);
+			if (renamed !== true) {
+				return { ...entry, status: "failed", reason: renamed === -1 ? "destination file exists" : "rename failed" };
+			}
+		}
+		else {
+			// Not downloaded locally: update the stored name, as Zotero does.
+			attachment.attachmentFilename = entry.newName;
+		}
+		let title = attachment.getField("title").toLowerCase();
+		if (title === oldBaseName.toLowerCase() || title === entry.oldName.toLowerCase()) {
+			attachment.setAutoAttachmentTitle();
+		}
+		if (attachment.hasChanged()) await attachment.saveTx();
+		return { ...entry, newName: attachment.attachmentFilename, status: "renamed" };
+	}
+
+	async function renameAttachments(input) {
+		let refs = await getItems(input.items);
+		if (!refs.length) throw new Error("No items given or selected");
+		if (refs.length > 100) throw new Error("At most 100 items can be renamed per request");
+		let attachments = new Map();
+		for (let item of refs) {
+			if (!Zotero.Libraries.get(item.libraryID).filesEditable) {
+				throw new Error(`Files cannot be changed in library '${item.library.name}'`);
+			}
+			for (let attachment of renameTargets(item)) attachments.set(attachment.id, attachment);
+		}
+		let results = [];
+		for (let attachment of attachments.values()) {
+			try {
+				results.push(await renameAttachment(attachment, !!input.dryRun));
+			}
+			catch (error) {
+				results.push({ key: attachment.key, parentKey: attachment.parentKey, status: "failed", reason: error.message || String(error) });
+			}
+		}
+		return results;
 	}
 
 	// Upgrades this plugin in place from a locally built XPI, the same way the
@@ -409,6 +509,7 @@ function createBridge(version, addonID) {
 				else search.addCondition("noChildren", "true");
 				if (input.collection) search.addCondition("collectionID", "is", getCollection(input.collection, libraryID).id);
 				if (input.tag) search.addCondition("tag", "is", input.tag);
+				if (input.collection && input.recursive) search.addCondition("recursive", "true");
 				if (input.itemType) search.addCondition("itemType", "is", input.itemType);
 				if (input.includeDeleted) search.addCondition("includeDeleted", "true");
 				let ids = [...new Set(await search.search())];
@@ -590,6 +691,12 @@ function createBridge(version, addonID) {
 				await collection.saveTx();
 				return { before, after: collectionJSON(collection) };
 			}
+
+			case "items.select":
+				return selectItems(input);
+
+			case "attachments.rename":
+				return renameAttachments(input);
 
 			case "bridge.update":
 				return updateBridge(input);
