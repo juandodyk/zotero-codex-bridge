@@ -58,6 +58,8 @@ download it to Zotero:
    title before importing. The default search mode matches only title, creator,
    and year, so it never finds a DOI. Do not create a provisional bibliographic
    record.
+   If the item already exists but lacks the PDF, retrieve it as in step 4 and
+   add it with `attach` instead of importing a new record.
 2. Inspect `collections --json` and choose the narrowest suitable collection
    based on the article's subject and the user's existing organization. Respect
    corrections about which collection hierarchy the user actually uses.
@@ -107,6 +109,10 @@ python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py import-prepared \
   --data @item.json --attachments @attachments.json \
   --collection-key EFGH5678 --json
 
+# Add a PDF/EPUB to an existing item (omit --key for the single selected item)
+python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py attach --key ABCD2345 \
+  --attachments '[{"path":"/absolute/path/paper.pdf","contentType":"application/pdf"}]' --json
+
 # Patch the selected item; fields use Zotero API field names
 python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py update \
   --patch '{"itemType":"report","fields":{"title":"Correct title","date":"2026","DOI":"10.x/y"}}' --json
@@ -146,6 +152,12 @@ absolute local `path` or a public `url`, and may include `title`,
 that depend on authenticated browser access. The bridge detects local file
 types and rejects HTML pages mislabeled as PDFs.
 
+When the bibliographic item already exists (for example, a record without a
+PDF), do not re-import it: use `attach` with the same attachment JSON. Check
+the item's children with `get --children` first so you do not add a duplicate
+file. If an attachment in the request fails, the ones it already added are
+moved to the Trash and the parent is left unchanged.
+
 ## Safety
 
 - Reading, searching, metadata correction, tagging, and collection membership
@@ -167,7 +179,7 @@ types and rejects HTML pages mislabeled as PDFs.
 
 The bridge supports status, library listing, selected-item reads, item reads,
 search, recent items, single and batch updates, prepared item and attachment
-imports, item creation, recoverable trash and restore, collection
+imports, attaching files to existing items, item creation, recoverable trash and restore, collection
 listing/creation/update, duplicate-candidate detection, and in-place
 self-update of the bridge plugin. Use `raw` for
 capabilities not wrapped by a dedicated CLI command.

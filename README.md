@@ -25,7 +25,7 @@ headers and browser-origin requests.
 ./scripts/build.sh
 ```
 
-The XPI is written to `build/zotero-codex-bridge-0.2.3.xpi`. To install it,
+The XPI is written to `build/zotero-codex-bridge-0.2.4.xpi`. To install it,
 open Zotero and choose **Tools → Plugins → Tools for all plugins → Install
 Plugin From File…**.
 
@@ -93,3 +93,11 @@ Example `attachments.json`:
 The bridge detects the local file type and rejects login pages or other HTML
 mistaken for PDFs. If an attachment fails, the newly created parent is moved
 to Zotero's Trash so the failed import remains recoverable.
+
+To add files to an item that is already in the library, use `attach` with the
+same attachment JSON:
+
+```bash
+python3 skill/scripts/zotero_bridge.py attach --key ABCD2345 \
+  --attachments @attachments.json --json
+```

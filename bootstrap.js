@@ -260,7 +260,7 @@ function createBridge(version, addonID) {
 			capabilities: [
 				"status", "libraries.list", "selection.get", "item.get", "items.get",
 				"items.search", "items.recent", "item.update", "items.update",
-				"item.create", "item.importPrepared", "items.trash", "items.restore", "collections.list",
+				"item.create", "item.importPrepared", "item.attach", "items.trash", "items.restore", "collections.list",
 				"collection.create", "collection.update", "duplicates.find", "bridge.update"
 			]
 		};
@@ -279,6 +279,17 @@ function createBridge(version, addonID) {
 			throw new Error(`Invalid attachment URL '${spec.url}'`);
 		}
 		return spec;
+	}
+
+	function attachmentSpecs(value, library) {
+		let attachments = value || [];
+		if (!Array.isArray(attachments)) throw new Error("attachments must be an array");
+		if (attachments.length > 10) throw new Error("At most 10 attachments are allowed per request");
+		attachments = attachments.map(attachmentSpec);
+		if (attachments.length && !library.filesEditable) {
+			throw new Error(`Files cannot be added to library '${library.name}'`);
+		}
+		return attachments;
 	}
 
 	async function importAttachment(parent, spec) {
@@ -468,17 +479,10 @@ function createBridge(version, addonID) {
 
 			case "item.importPrepared": {
 				let data = requireObject(input.data, "data");
-				let attachments = input.attachments || [];
-				if (!Array.isArray(attachments)) throw new Error("attachments must be an array");
-				if (attachments.length > 10) throw new Error("At most 10 attachments are allowed per import");
-				attachments = attachments.map(attachmentSpec);
-
 				let libraryID = getLibraryID(input.libraryID);
 				let library = Zotero.Libraries.get(libraryID);
 				if (!library.editable) throw new Error(`Library '${library.name}' is not editable`);
-				if (attachments.length && !library.filesEditable) {
-					throw new Error(`Files cannot be added to library '${library.name}'`);
-				}
+				let attachments = attachmentSpecs(input.attachments, library);
 
 				let itemType = data.itemType || "document";
 				if (["attachment", "note", "annotation"].includes(itemType)) {
@@ -505,6 +509,38 @@ function createBridge(version, addonID) {
 					await Zotero.Items.trashTx([item.id]);
 					throw new Error(
 						`Attachment import failed; the new parent item was moved to Trash: ${error.message || error}`
+					);
+				}
+				return {
+					item: itemJSON(item),
+					attachments: imported.map(attachment => itemJSON(attachment))
+				};
+			}
+
+			case "item.attach": {
+				let item = await getItem(input.item);
+				if (!item.isRegularItem()) {
+					throw new Error(`Item ${item.key} is a '${item.itemType}' item; attachments need a regular parent item`);
+				}
+				if (item.deleted) throw new Error(`Item ${item.key} is in the Trash`);
+				let library = Zotero.Libraries.get(item.libraryID);
+				if (!library.editable) throw new Error(`Library '${library.name}' is not editable`);
+				let attachments = attachmentSpecs(input.attachments, library);
+				if (!attachments.length) throw new Error("attachments must be a non-empty array");
+
+				let imported = [];
+				try {
+					for (let spec of attachments) {
+						imported.push(await importAttachment(item, spec));
+					}
+				}
+				catch (error) {
+					// Leave the parent as it was; earlier files from this request go to the Trash.
+					if (imported.length) await Zotero.Items.trashTx(imported.map(attachment => attachment.id));
+					throw new Error(
+						`Attachment ${imported.length} failed`
+						+ `${imported.length ? `; ${imported.length} attachment(s) added by this request were moved to Trash` : ""}`
+						+ `: ${error.message || error}`
 					);
 				}
 				return {

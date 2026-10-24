@@ -56,6 +56,28 @@ be absolute. URL imports use Zotero's downloader and do not inherit cookies
 from Chrome; for institutional access, download through an already-authorized
 browser session and pass the resulting temporary file path.
 
+## Attach to an existing item
+
+`item.attach` imports up to ten attachments, in the same format, under an
+existing regular item. Omitting `item` means the single selected item:
+
+```json
+{
+  "action": "item.attach",
+  "input": {
+    "item": { "key": "ABCD2345" },
+    "attachments": [
+      { "path": "/absolute/path/paper.pdf", "contentType": "application/pdf" }
+    ]
+  }
+}
+```
+
+It returns the parent `item` and the new `attachments`. Notes, attachments,
+annotations, and trashed items are rejected as parents. The parent is never
+modified; if an attachment fails, the ones this request already added are moved
+to the Trash.
+
 ## Item update patches
 
 `item.update` accepts an optional item reference (omitting it means the single

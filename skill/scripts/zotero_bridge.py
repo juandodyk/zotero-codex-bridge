@@ -180,6 +180,12 @@ def build_parser() -> argparse.ArgumentParser:
     import_prepared.add_argument("--collection-key", action="append", default=[])
     import_prepared.add_argument("--library-id", type=int)
 
+    attach = command("attach")
+    attach.add_argument("--key")
+    attach.add_argument("--id", type=int)
+    attach.add_argument("--library-id", type=int)
+    attach.add_argument("--attachments", required=True, help="Attachment JSON array or @path")
+
     collections = command("collections")
     collections.add_argument("--library-id", type=int)
 
@@ -242,6 +248,14 @@ def main() -> int:
             "collections": [{"key": key} for key in args.collection_key],
             "libraryID": args.library_id,
         }, timeout=IMPORT_TIMEOUT)
+    elif args.command == "attach":
+        attachments = read_json(args.attachments, "--attachments")
+        if not isinstance(attachments, list) or not attachments:
+            raise BridgeError("--attachments must be a non-empty JSON array")
+        result = call("item.attach", {
+            "item": item_ref(args),
+            "attachments": attachments,
+        }, timeout=IMPORT_TIMEOUT)
     elif args.command == "collections":
         result = call("collections.list", {"libraryID": args.library_id})
     elif args.command == "duplicates":
@@ -257,7 +271,7 @@ def main() -> int:
     elif args.command == "self-update":
         result = self_update(args.xpi, args.allow_same_version)
     elif args.command == "raw":
-        timeout = IMPORT_TIMEOUT if args.action == "item.importPrepared" else DEFAULT_TIMEOUT
+        timeout = IMPORT_TIMEOUT if args.action in ("item.importPrepared", "item.attach") else DEFAULT_TIMEOUT
         result = call(args.action, read_json(args.input, "--input"), timeout=timeout)
     else:
         parser.error("Unknown command")

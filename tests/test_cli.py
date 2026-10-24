@@ -25,6 +25,36 @@ class JsonInputTests(unittest.TestCase):
             )
 
 
+class AttachCommandTests(unittest.TestCase):
+    def test_builds_attach_request(self):
+        argv = [
+            str(CLI_PATH),
+            "attach",
+            "--key",
+            "ABCD2345",
+            "--attachments",
+            '[{"path":"/tmp/paper.pdf"}]',
+        ]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(zotero_bridge, "call", return_value={}) as call,
+            mock.patch("builtins.print"),
+        ):
+            self.assertEqual(zotero_bridge.main(), 0)
+
+        call.assert_called_once_with(
+            "item.attach",
+            {"item": {"key": "ABCD2345"}, "attachments": [{"path": "/tmp/paper.pdf"}]},
+            timeout=zotero_bridge.IMPORT_TIMEOUT,
+        )
+
+    def test_rejects_empty_attachments(self):
+        argv = [str(CLI_PATH), "attach", "--attachments", "[]"]
+        with mock.patch.object(sys, "argv", argv):
+            with self.assertRaisesRegex(zotero_bridge.BridgeError, "non-empty JSON array"):
+                zotero_bridge.main()
+
+
 class ImportPreparedCommandTests(unittest.TestCase):
     def test_builds_import_request(self):
         argv = [
