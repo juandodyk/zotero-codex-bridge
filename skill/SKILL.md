@@ -5,206 +5,129 @@ description: Use the installed Zotero Codex Bridge for direct library access and
 
 # Zotero Direct
 
-Use the local Zotero Codex Bridge instead of UI automation or any bundled
-Zotero plugin helper. The bridge operates through Zotero's native JavaScript
-data layer and shares Zotero's localhost server at `127.0.0.1:23119`.
-
-For paper imports, prefer an agent-reviewed prepared record: verify metadata
-against primary sources, retrieve the best accessible PDF, and use the bridge's
-`import-prepared` command so Zotero creates the bibliographic item and copies
-the attachment into managed storage. Use an already-authorized Chrome session
-for institutional or paywalled access, without extracting or forwarding
-cookies. Keep the Zotero Connector as a fallback when translator-specific
-metadata or attachment discovery is materially better and the toolbar popup can
-be operated by the user.
-
-Companion CLI:
+The Zotero Codex Bridge edits the library through Zotero's own data layer. Use
+it instead of UI automation or any bundled Zotero helper. Below, `zb` stands for:
 
 ```bash
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py <command>
+python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py
 ```
 
-## Start every Zotero task
+Output is compact JSON, so there is no need for `--json`. List commands return
+one-line summaries (`key`, `itemType`, `title`, `creators`, `date`, `DOI`, and
+attachment and note counts). Add `--full` to get complete records only when you
+need fields that summaries leave out.
 
-Run:
+If a command fails because the bridge is unavailable, tell the user that
+Zotero or the bridge is not running. Do not fall back to Computer Use. Just
+after Zotero starts, commands can fail with `not_ready` without changing
+anything; wait a moment and retry.
+
+## Commands
 
 ```bash
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py status
+zb selected                      # summaries of the selection; --children for complete records
+zb find "10.1234/abcd"           # DOI, ISBN, or title, detected automatically
+zb find --doi 10.1/x --title "Exact title"
+zb search "query" [--mode fields|everything] [--collection-key K [--recursive]] [--tag T] [--limit 20 --offset 20]
+zb get --key ABCD2345 [--children]   # one complete record; children are summaries
+zb recent [--limit 20]               # top-level items, including ones whose notes or files changed
+zb collections [--depth 2] [--under KEY] [--match text]   # "KEY Name" outline
+zb update [--key K] --patch '{"fields":{"title":"Correct title"}}'   # without --key: the single selected item
+zb import-prepared --data @item.json --attachments @attachments.json --collection-key K
+zb attach [--key K] --attachments '[{"path":"/abs/paper.pdf"}]'
+zb rename-attachments [--key K] --dry-run
+zb show --key K [--key K2]           # select items in the Zotero window
+zb duplicates [--limit 20]
+zb trash --key K --yes / zb restore --key K
+zb raw ACTION --input '{...}'        # any bridge action (docs/API.md)
 ```
 
-If it fails, report that the Zotero Codex Bridge or Zotero Desktop is not
-running. Just after Zotero starts, `status` may show `"ready": false` while it
-loads library data; other commands wait for up to 20 seconds and then fail with
-`not_ready` without changing anything, so wait briefly and retry. Do not silently fall back to Computer Use. The bridge token is stored
-locally with owner-only permissions and is loaded automatically by the CLI.
+`search` returns `{total, items}`. Its default mode matches title, creator,
+and year. `--mode fields` also matches DOI, ISBN, URL, and Extra, and
+`--mode everything` adds full text and notes. Notes and attachments that match
+are reported as the item they belong to. Without a query, `search` lists a
+collection, tag, or item type.
 
-## Core workflow
+`find` returns matches labelled `doi` (the DOI field), `doi-mention` (DOI in
+Extra or URL), `isbn`, `title` (same words), or `title-similar`.
 
-1. For “selected item” requests, call `selected --json` first. Require exactly
-   one selected item for a singular edit; never guess from the active collection.
-2. Read the complete current record before writing.
-3. Verify questionable bibliographic metadata against a primary source.
-4. Submit the smallest patch needed. Preserve the item key, attachments,
+## Editing items
+
+1. For "the selected item" requests, run `selected` first. A singular edit
+   requires exactly one selected item; never guess from the active collection.
+2. Run `get` on the item before you write to it.
+3. Check questionable metadata against a primary source.
+4. Send the smallest patch you can. Keep the item key, attachments,
    annotations, collections, tags, relations, and citation key unless the user
-   explicitly asks to change them.
-5. Verify the returned `after` object and summarize the fields changed.
+   asks you to change them.
+5. `update` returns `{key, changed: {field: [old, new]}}`. Summarize those
+   changes for the user.
 
-## Saving a paper or webpage
+Patch keys:
 
-When the user provides a paper, DOI, or publisher URL and asks to save or
-download it to Zotero:
+- `itemType`
+- `fields`, which takes Zotero field names (`null` clears a field)
+- `creators`, a complete array
+- `tags`, `tagsAdd`, `tagsRemove`
+- `collections`, `collectionsAdd`, `collectionsRemove`, which accept
+  collection keys
+- `relations`
+- `parentKey`, `inPublications`, `deleted`
 
-1. Run `status`, then search Zotero by DOI with `--mode fields` and by exact
-   title before importing. The default search mode matches only title, creator,
-   and year, so it never finds a DOI. Do not create a provisional bibliographic
-   record.
-   If the item already exists but lacks the PDF, retrieve it as in step 4 and
-   add it with `attach` instead of importing a new record.
-2. Inspect `collections --json` and choose the narrowest suitable collection
-   based on the article's subject and the user's existing organization. Respect
-   corrections about which collection hierarchy the user actually uses.
-3. Inspect the canonical publisher page, DOI registry metadata, and an
-   authoritative repository record. Decide the correct Zotero item type and
-   prepare complete Zotero JSON. Prefer authoritative metadata over inferred
-   values; preserve accents and identifiers.
-4. Retrieve an accessible PDF. For open-access files, use the canonical
-   publisher or repository PDF. For paywalled papers, use the user's
-   already-authorized Chrome session, including their institutional access when
-   available. Never extract, persist, or transmit browser cookies or account
-   credentials.
-5. Confirm that the downloaded file is actually a PDF or EPUB rather than a
-   login/error page. Call `import-prepared` with the reviewed item JSON,
-   destination collection key, and absolute temporary attachment path. If the
-   CLI reports a timeout or a sandbox/permission error, Zotero may still have
-   created the item: search by DOI and title before retrying.
-6. Search by DOI (`--mode fields`) or title and read the complete imported record with `--children`.
-   Verify the item type, metadata, collection, and that the attachment has the
-   expected `contentType` and filename. Remove only the temporary download after
-   Zotero has successfully copied it into managed storage.
-7. If no reliable metadata/PDF path can be established, use the Zotero
-   Connector as a fallback. If its toolbar popup cannot be automated, leave the
-   page open and ask the user to click it once, then verify and correct the
-   result through the bridge.
+For batches, use `raw items.update --input '{"updates":[{"item":{"key":K},"patch":{...}}]}'`.
+It validates every patch before it saves any of them. If a save fails partway,
+the error lists the keys that were already saved. Inspect a sample and state
+the scope before you apply a batch.
 
-The efficient division of labor is: the agent for bibliographic judgment and
-authenticated retrieval; Zotero Direct for transactional creation, managed
-attachments, placement, and verification; the Connector for exceptional
-translator-specific fallbacks.
+## Saving a paper
 
-## Common commands
+1. Run `find` with the DOI, the title, or both. Do not create a provisional
+   record. If the item exists without a PDF, get the PDF as in step 4 and add
+   it with `attach`. Check `get --children` first so you don't attach a
+   duplicate file.
+2. Choose the narrowest suitable collection. Start with `collections --depth 2`,
+   then use `--under KEY` or `--match` to go deeper. Respect what the user says
+   about the hierarchy they actually use.
+3. Prepare complete Zotero item JSON from the publisher page, the DOI registry,
+   and an authoritative repository record. Choose the right item type, and keep
+   accents and identifiers as they appear in the source.
+4. Get the PDF:
+   - For open access, use the publisher or repository PDF.
+   - For a paywalled paper, use the user's already-authorized Chrome session,
+     including institutional access.
+   - Never extract, store, or send cookies or credentials.
+5. Check that the download is really a PDF or EPUB and not a login page. Then
+   run `import-prepared` with the item JSON, the collection key, and an
+   absolute temporary path. Its response contains the complete new record and
+   its attachments: check the item type, metadata, collections, and the
+   attachment's `contentType` and `filename`. Delete the temporary download
+   only after the import succeeds.
+6. If the import times out or hits a sandbox or permission error, Zotero may
+   still have created the item. Run `find` again before you retry.
+7. If you can't establish reliable metadata or a PDF, fall back to the Zotero
+   Connector. If its toolbar popup can't be automated, leave the page open,
+   ask the user to click it once, and then check and fix the result with `zb`.
 
-```bash
-# Readiness and current selection
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py status
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py selected --json
-
-# Search and retrieve
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py search "query" --limit 20 --json
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py search "10.1234/abcd" --mode fields --json
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py get --key ABCD2345 --json
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py recent --limit 20 --json
-
-# Import a reviewed record with a Zotero-managed attachment
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py import-prepared \
-  --data @item.json --attachments @attachments.json \
-  --collection-key EFGH5678 --json
-
-# Add a PDF/EPUB to an existing item (omit --key for the single selected item)
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py attach --key ABCD2345 \
-  --attachments '[{"path":"/absolute/path/paper.pdf","contentType":"application/pdf"}]' --json
-
-# Patch the selected item; fields use Zotero API field names
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py update \
-  --patch '{"itemType":"report","fields":{"title":"Correct title","date":"2026","DOI":"10.x/y"}}' --json
-
-# Patch a known item
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py update --key ABCD2345 \
-  --patch '{"tagsAdd":["reviewed"],"collectionsAdd":[{"key":"EFGH5678"}]}' --json
-
-# List a collection (top-level items; --recursive includes subcollections)
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py search --collection-key EFGH5678 --limit 100 --json
-
-# Show items to the user in the Zotero window
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py show --key ABCD2345 --json
-
-# Rename attachment files from parent metadata (preview first; omit --key for the selection)
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py rename-attachments --key ABCD2345 --dry-run --json
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py rename-attachments --key ABCD2345 --json
-
-# Collections and duplicate candidates
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py collections --json
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py duplicates --limit 25 --json
-
-# Generic access for supported bridge actions
-python3 ~/.codex/skills/zotero-direct/scripts/zotero_bridge.py raw ACTION --input '{...}' --json
-```
-
-## Patch schema
-
-Supported keys:
-
-- `itemType`: Zotero item type, such as `journalArticle`, `report`, or `book`.
-- `fields`: map of Zotero field names to values. Use `null` to clear a field.
-- `creators`: complete Zotero creator array.
-- `tags`, `tagsAdd`, `tagsRemove`.
-- `collections`, `collectionsAdd`, `collectionsRemove`; collection additions and
-  removals accept collection keys or `{key, libraryID}` references.
-- `relations`: complete relations object.
-- `parentKey`, `inPublications`, or `deleted`.
-
-The bridge returns both `before` and `after` for updates.
-
-## Prepared import attachments
-
-`--attachments` is a JSON array. Each attachment must contain exactly one of an
-absolute local `path` or a public `url`, and may include `title`,
-`contentType`, and `fileBaseName`. Prefer a local temporary file for downloads
-that depend on authenticated browser access. The bridge detects local file
-types and rejects HTML pages mislabeled as PDFs.
-
-When the bibliographic item already exists (for example, a record without a
-PDF), do not re-import it: use `attach` with the same attachment JSON. Check
-the item's children with `get --children` first so you do not add a duplicate
-file. If an attachment in the request fails, the ones it already added are
-moved to the Trash and the parent is left unchanged.
-
-Imports and `attach` keep the downloaded filename. To give files Zotero's
-standard names (the library's file-renaming template), run
-`rename-attachments --key <parent> --dry-run`, then without `--dry-run`.
-
-## Pointing the user at items
-
-After creating, fixing, or finding items the user will want to look at, `show
---key ...` selects them in the Zotero window. It moves the user's current
-selection and may switch collection, so use it when it helps the user, not for
-the agent's own lookups.
+Attachment JSON is an array of objects. Each object takes exactly one of an
+absolute `path` or a public `url`, and may add `title`, `contentType`, and
+`fileBaseName`. URL downloads do not use Chrome's cookies. Imports keep the
+downloaded filename. To apply the library's naming template, run
+`rename-attachments --key <parent> --dry-run`, then run it again without
+`--dry-run`.
 
 ## Safety
 
-- Reading, searching, metadata correction, tagging, and collection membership
-  changes may proceed when the user asks for them.
-- Treat `items.trash` as recoverable deletion. Use the CLI's `--yes` gate and
-  only when the user explicitly asked to remove or trash the exact item(s).
-  Without `--key`/`--id`, trash acts only when exactly one item is selected.
-- The bridge intentionally exposes no permanent-delete or arbitrary-JavaScript
-  operation.
-- `rename-attachments` renames stored files only (not linked files) and never
-  overwrites. For more than a few items, run it with `--dry-run` and state the
-  planned names before applying it.
-- `self-update` replaces the bridge plugin itself. Run it only when the user
-  asks to install or update the bridge.
-- Duplicate detection is read-only. Do not merge duplicate records without a
-  separate, explicit user request and a reviewed merge plan.
-- For batch changes, inspect a sample and state the scope before applying them.
-  `items.update` resolves and checks every patch before saving any; if a save
-  still fails midway, the error lists the item keys already updated.
-
-## Capabilities
-
-The bridge supports status, library listing, selected-item reads, item reads,
-search, recent items, single and batch updates, prepared item and attachment
-imports, attaching files to existing items, renaming attachment files,
-selecting items in the Zotero window, item creation, recoverable trash and restore, collection
-listing/creation/update, duplicate-candidate detection, and in-place
-self-update of the bridge plugin. Use `raw` for
-capabilities not wrapped by a dedicated CLI command.
+- Reading, searching, fixing metadata, tagging, and changing collection
+  membership may proceed when the user asks for them.
+- `trash` is recoverable, but use it only when the user asked to remove those
+  exact items. It requires `--yes`. Without `--key`, it acts only when exactly
+  one item is selected.
+- The bridge has no permanent-delete or arbitrary-JavaScript operation.
+- `rename-attachments` renames stored files only and never overwrites a file.
+  For more than a few items, show the user the `--dry-run` names first.
+- `show` changes the user's selection. Use it to point the user at items, not
+  for your own lookups.
+- `duplicates` only reads. Merge records only when the user asks explicitly
+  and has reviewed a merge plan.
+- `self-update` replaces the bridge plugin. Run it only when the user asks to
+  install or update the bridge.

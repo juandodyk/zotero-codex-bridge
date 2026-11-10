@@ -11,15 +11,57 @@ Send JSON to `POST http://127.0.0.1:23119/codex/v1` with the local token in
 ```
 
 Responses have `{ "ok": true, "action": "...", "result": ... }` or an
-`error` object. Supported actions are returned by `status` and currently
-include selection and item reads, search, recent items, single and batch
-updates, item creation, recoverable trash/restore, collection management, and
-duplicate-candidate detection.
+`error` object.
 
-`selection.get` returns selected `items` and a `collections` array. The legacy
-`collection` field contains the selected collection only when exactly one
-collection is selected; otherwise it is `null`. Zotero 10 can select multiple
-collections at once, so callers should use `collections` for the full selection.
+## Output size
+
+Agents read these responses, so the bridge leaves out anything they rarely use.
+
+**Complete records.** A complete record is Zotero's item JSON with `key` and
+`itemType` first. It has no `version` and no empty `tags`, `collections`, or
+`relations`. `libraryID` appears only for items outside the user library, and
+`deleted: true` only for trashed items.
+
+**Summaries.** List actions (`selection.get`, `items.search`, `items.recent`,
+`items.find`, `duplicates.find`, `items.restore`) return summaries unless the
+input has `"full": true`. A summary has `key`, `itemType`, `title`,
+`creators` (the first three surnames, then "et al."), `date`, `DOI`,
+`parentKey`, and the number of `attachments` and `notes`. Empty values are
+omitted.
+
+**Children.** With `"children": true`, `item.get` and `items.get` list
+children as summaries: attachments show title, content type, link mode,
+filename, and URL. Notes appear as 300-character plain-text previews with
+`noteLength`. `"full": true` returns complete child records instead.
+
+**Collections.** A collection is `{key, name, parentKey}`.
+
+`selection.get` returns selected `items` and `collections`. With
+`"children": true`, the selected items are complete records that include their
+children.
+
+## Find before importing
+
+`items.find` takes any of `doi`, `isbn`, and `title`, and returns up to 20
+top-level matches. Each match lists how it matched: `doi` (the DOI field),
+`doi-mention` (the DOI appears in Extra or URL), `isbn` (ignoring hyphens),
+`title` (the same words, ignoring case, accents, and punctuation), or
+`title-similar` (at least 60% of the words in common). Exact matches come
+first. Trashed items are skipped.
+
+## Collections
+
+`collections.list` returns the JSON list by default. With
+`"format": "tree"`, it instead returns an indented `KEY Name` outline as a
+string. The outline can be narrowed:
+
+- `under` limits it to one collection's subtree.
+- `depth` cuts it at a level and marks each cut collection with `[+N]`, the
+  number of collections hidden below it.
+- `match` lists the collections whose name contains the text, one per line,
+  each with its full `Parent/Child` path.
+
+The CLI uses the outline unless it is given `--flat`.
 
 ## Prepared item import
 
@@ -55,6 +97,10 @@ Each attachment must specify exactly one of `path` or `url`. Local paths must
 be absolute. URL imports use Zotero's downloader and do not inherit cookies
 from Chrome; for institutional access, download through an already-authorized
 browser session and pass the resulting temporary file path.
+
+The response contains the complete new `item` and summaries of its
+`attachments` (title, content type, link mode, filename), enough to verify the
+import without another request.
 
 ## Attach to an existing item
 
@@ -122,7 +168,9 @@ selected item) and a patch:
 }
 ```
 
-Updates return both `before` and `after` objects. Refer to `skill/SKILL.md` for
+Updates return `{key, changed}`, where `changed` maps each changed field to
+`[old, new]`. With `"full": true`, they return complete `before` and `after`
+records instead. Refer to `skill/SKILL.md` for
 field semantics and operational safety.
 
 `items.update` takes up to 100 `{item, patch}` pairs. Every item reference and
@@ -134,9 +182,22 @@ index and the keys of the items already saved.
 
 `items.search` accepts `mode`: `titleCreatorYear` (default), `fields` (all
 fields and tags, including DOI, ISBN, URL, and Extra), or `everything` (also
-full text and notes). Look up DOIs with `fields`. Without `query`, it lists
-top-level items, optionally filtered by `collection` (add `"recursive": true` to
-include subcollections), `tag`, or `itemType`.
+full text and notes). Look up DOIs with `fields`, or use `items.find`.
+Without `query`, it lists top-level items, optionally filtered by `collection`
+(add `"recursive": true` to include subcollections), `tag`, or `itemType`.
+
+The result is `{total, items}`, sorted by modification date. Page through it
+with `limit` (default 20) and `offset`. Matching notes, attachments, and
+annotations are reported as the top-level item they belong to. That does not
+happen with `"includeChildren": true` or when `itemType` is given.
+
+`items.recent` lists recently modified top-level items, skipping trashed ones.
+A paper counts as modified when one of its notes, attachments, or annotations
+changes. With `"includeChildren": true`, it lists the changed children
+themselves.
+
+`duplicates.find` returns `{total, groups}`, with the same `limit` (default 20)
+and `offset`.
 
 ## Trash
 

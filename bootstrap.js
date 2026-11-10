@@ -5,6 +5,7 @@ const ZCB_TOKEN = "__CODEX_BRIDGE_TOKEN__";
 const ZCB_DATA_TYPES = ["collection", "item"];
 const ZCB_LOAD_TIMEOUT_MS = 20000;
 const ZCB_XPI_NAME = /^zotero-codex-bridge-[\w.-]+\.xpi$/;
+const ZCB_NOTE_PREVIEW = 300;
 
 function zcbLog(message) {
 	Zotero.debug("Zotero Codex Bridge: " + message);
@@ -94,38 +95,259 @@ function createBridge(version, addonID) {
 		return items;
 	}
 
-	function itemJSON(item, options = {}) {
+	// Output is read by agents, so every response leaves out what they do not
+	// use: internal ids, versions, empty values, and the user library's ID.
+	function compact(object) {
+		return Object.fromEntries(Object.entries(object).filter(
+			([, value]) => value !== undefined && value !== null && value !== "" && value !== 0 && value !== false
+		));
+	}
+
+	function otherLibrary(libraryID) {
+		return libraryID === Zotero.Libraries.userLibraryID ? undefined : libraryID;
+	}
+
+	// The full record: Zotero's item JSON without the version or empty lists.
+	function itemJSON(item, { children = false, fullChildren = false } = {}) {
 		let data = item.toJSON();
-		let result = {
-			id: item.id,
-			key: item.key,
-			libraryID: item.libraryID,
-			libraryName: item.library?.name || "",
-			version: item.version,
-			itemType: item.itemType,
-			deleted: !!item.deleted,
-			parentKey: item.parentKey || null,
-			data
-		};
-		if (options.children) {
-			result.children = item.getAttachments().concat(item.getNotes())
-				.map(id => Zotero.Items.get(id))
-				.filter(Boolean)
-				.map(child => itemJSON(child));
+		delete data.version;
+		delete data.deleted;
+		for (let name of ["tags", "collections"]) {
+			if (Array.isArray(data[name]) && !data[name].length) delete data[name];
+		}
+		if (data.relations && !Object.keys(data.relations).length) delete data.relations;
+		let result = { key: item.key, itemType: item.itemType, ...data };
+		let libraryID = otherLibrary(item.libraryID);
+		if (libraryID !== undefined) result.libraryID = libraryID;
+		if (item.deleted) result.deleted = true;
+		if (children) {
+			result.children = childItems(item).map(child => fullChildren ? itemJSON(child) : childSummary(child));
 		}
 		return result;
 	}
 
+	function childItems(item) {
+		if (!item.isRegularItem()) return [];
+		return item.getAttachments().concat(item.getNotes())
+			.map(id => Zotero.Items.get(id))
+			.filter(Boolean);
+	}
+
+	function noteText(html) {
+		return String(html || "")
+			.replace(/<(br|\/p|\/h\d|\/li|\/div)[^>]*>/gi, "\n")
+			.replace(/<[^>]+>/g, "")
+			.replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+			.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&")
+			.replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+	}
+
+	// Attachments without access dates or charsets; notes as a plain-text preview.
+	function childSummary(child) {
+		let data = child.toJSON();
+		let result = { key: child.key, itemType: child.itemType };
+		if (child.itemType === "note") {
+			let text = noteText(data.note);
+			result.note = text.length > ZCB_NOTE_PREVIEW ? text.slice(0, ZCB_NOTE_PREVIEW) + "…" : text;
+			if (text.length > ZCB_NOTE_PREVIEW) result.noteLength = text.length;
+		}
+		else {
+			Object.assign(result, compact({
+				title: data.title, contentType: data.contentType, linkMode: data.linkMode,
+				filename: data.filename, url: data.url
+			}));
+		}
+		if (child.deleted) result.deleted = true;
+		return result;
+	}
+
+	function creatorNames(item) {
+		let names = item.getCreators().map(creator => creator.lastName || creator.firstName).filter(Boolean);
+		return names.length > 3 ? names.slice(0, 3).join(", ") + " et al." : names.join(", ");
+	}
+
+	// One line per item: enough to recognize and choose it, not to edit it.
+	function itemSummary(item) {
+		let regular = item.isRegularItem();
+		return compact({
+			key: item.key,
+			itemType: item.itemType,
+			title: regular ? item.getField("title") : item.getDisplayTitle(),
+			creators: regular ? creatorNames(item) : undefined,
+			date: regular ? item.getField("date") : undefined,
+			DOI: regular ? item.getField("DOI") : undefined,
+			parentKey: item.parentKey,
+			attachments: regular ? item.numAttachments() : undefined,
+			notes: regular ? item.numNotes() : undefined,
+			libraryID: otherLibrary(item.libraryID),
+			deleted: !!item.deleted
+		});
+	}
+
+	function renderItem(item, input) {
+		return input.full ? itemJSON(item) : itemSummary(item);
+	}
+
+	function topLevelItem(item) {
+		while (item.parentItem) item = item.parentItem;
+		return item;
+	}
+
+	// Maps notes, attachments, and annotations to the item they belong to.
+	function topLevelItems(items) {
+		let seen = new Map();
+		for (let item of items) {
+			let top = topLevelItem(item);
+			if (!seen.has(top.id)) seen.set(top.id, top);
+		}
+		return [...seen.values()];
+	}
+
+	function diffJSON(before, after) {
+		let changes = {};
+		for (let field of new Set([...Object.keys(before), ...Object.keys(after)])) {
+			if (field === "dateModified") continue;
+			if (JSON.stringify(before[field]) !== JSON.stringify(after[field])) {
+				changes[field] = [before[field] ?? null, after[field] ?? null];
+			}
+		}
+		return changes;
+	}
+
+	function updateResult(item, before, full) {
+		let after = itemJSON(item);
+		return full ? { before, after } : { key: item.key, changed: diffJSON(before, after) };
+	}
+
 	function collectionJSON(collection) {
-		return {
-			id: collection.id,
+		return compact({
 			key: collection.key,
-			libraryID: collection.libraryID,
 			name: collection.name,
-			parentKey: collection.parentKey || null,
-			version: collection.version,
+			parentKey: collection.parentKey,
+			libraryID: otherLibrary(collection.libraryID),
 			deleted: !!collection.deleted
+		});
+	}
+
+	// An indented "KEY Name" outline, about a sixth of the size of the JSON list.
+	// With `match`, one "KEY Parent/Child" line per collection whose name matches;
+	// with `depth`, deeper levels are cut and counted as "[+N]".
+	function collectionTree(collections, { under, match, depth } = {}) {
+		let byKey = new Map(collections.map(collection => [collection.key, collection]));
+		let children = new Map();
+		for (let collection of collections) {
+			let parent = byKey.has(collection.parentKey) ? collection.parentKey : null;
+			if (!children.has(parent)) children.set(parent, []);
+			children.get(parent).push(collection);
+		}
+		for (let list of children.values()) list.sort((a, b) => a.name.localeCompare(b.name));
+		let descendants = key => (children.get(key) || []).reduce((sum, child) => sum + 1 + descendants(child.key), 0);
+
+		if (match) {
+			let needle = String(match).toLowerCase();
+			let path = collection => {
+				let names = [];
+				for (let current = collection; current; current = byKey.get(current.parentKey)) names.unshift(current.name);
+				return names.join("/");
+			};
+			return collections
+				.filter(collection => collection.name.toLowerCase().includes(needle))
+				.map(collection => `${collection.key} ${path(collection)}`)
+				.sort((a, b) => a.slice(9).localeCompare(b.slice(9)))
+				.join("\n");
+		}
+
+		if (under && !byKey.has(under)) throw new Error(`Collection key '${under}' not found`);
+		let maxDepth = Number(depth) > 0 ? Number(depth) : Infinity;
+		let lines = [];
+		let walk = (key, level) => {
+			for (let collection of children.get(key) || []) {
+				let hidden = level + 1 >= maxDepth ? descendants(collection.key) : 0;
+				lines.push(`${"  ".repeat(level)}${collection.key} ${collection.name}${hidden ? ` [+${hidden}]` : ""}`);
+				if (!hidden) walk(collection.key, level + 1);
+			}
 		};
+		walk(under || null, 0);
+		return lines.join("\n");
+	}
+
+	function normalizeDOI(value) {
+		return String(value).trim().replace(/^(https?:\/\/(dx\.)?doi\.org\/|doi:\s*)/i, "").toLowerCase();
+	}
+
+	function normalizeTitle(value) {
+		return (String(value).toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
+			.match(/[\p{L}\p{N}]+/gu) || []).join(" ");
+	}
+
+	function wordOverlap(a, b) {
+		let left = new Set(a.split(" ")), right = new Set(b.split(" "));
+		let shared = [...left].filter(word => right.has(word)).length;
+		return shared / Math.max(left.size, right.size, 1);
+	}
+
+	// Item IDs in a library whose value for one of `fields` matches a LIKE pattern
+	// on its lowercased value with hyphens and spaces optionally removed.
+	async function itemIDsByField(libraryID, fields, pattern, { stripSeparators = false } = {}) {
+		let fieldIDs = fields.map(field => Zotero.ItemFields.getID(field)).filter(Boolean);
+		if (!fieldIDs.length) return [];
+		let value = stripSeparators ? "REPLACE(REPLACE(LOWER(value), '-', ''), ' ', '')" : "LOWER(value)";
+		return Zotero.DB.columnQueryAsync(
+			`SELECT DISTINCT itemID FROM items JOIN itemData USING (itemID) JOIN itemDataValues USING (valueID)
+			WHERE libraryID=? AND fieldID IN (${fieldIDs.map(() => "?").join(",")}) AND ${value} LIKE ?
+			AND itemID NOT IN (SELECT itemID FROM deletedItems)`,
+			[libraryID, ...fieldIDs, pattern]
+		);
+	}
+
+	// Looks an item up by DOI, ISBN, and/or title in one call, before an import.
+	// Each match names how it matched: "doi" (the DOI field), "doi-mention" (in
+	// Extra or URL), "isbn", "title" (same words), or "title-similar".
+	async function findItems(input) {
+		let libraryID = getLibraryID(input.libraryID);
+		if (!input.doi && !input.isbn && !input.title) throw new Error("items.find requires doi, isbn, or title");
+		let matches = new Map();
+		let add = (item, how) => {
+			let entry = matches.get(item.id) || { item, match: [] };
+			if (!entry.match.includes(how)) entry.match.push(how);
+			matches.set(item.id, entry);
+		};
+		let load = async ids => topLevelItems(await Zotero.Items.getAsync(ids)).filter(item => !item.deleted);
+
+		if (input.doi) {
+			let doi = normalizeDOI(input.doi);
+			for (let item of await load(await itemIDsByField(libraryID, ["DOI", "extra", "url"], `%${doi}%`))) {
+				add(item, normalizeDOI(item.getField("DOI")) === doi ? "doi" : "doi-mention");
+			}
+		}
+		if (input.isbn) {
+			let isbn = String(input.isbn).replace(/[^\dXx]/g, "").toLowerCase();
+			if (isbn.length < 10) throw new Error(`Invalid ISBN '${input.isbn}'`);
+			for (let item of await load(await itemIDsByField(libraryID, ["ISBN"], `%${isbn}%`, { stripSeparators: true }))) {
+				add(item, "isbn");
+			}
+		}
+		if (input.title) {
+			let wanted = normalizeTitle(input.title);
+			let words = wanted.split(" ").filter(word => word.length > 2).sort((a, b) => b.length - a.length).slice(0, 4);
+			if (!words.length) words = wanted.split(" ").filter(Boolean).slice(0, 1);
+			if (words.length) {
+				let search = new Zotero.Search();
+				search.libraryID = libraryID;
+				for (let word of words) search.addCondition("title", "contains", word);
+				for (let item of await load(await search.search())) {
+					if (!item.isRegularItem()) continue;
+					let title = normalizeTitle(item.getField("title"));
+					if (title === wanted) add(item, "title");
+					else if (wordOverlap(title, wanted) >= 0.6) add(item, "title-similar");
+				}
+			}
+		}
+		let rank = entry => entry.match.some(how => ["doi", "isbn", "title"].includes(how)) ? 0 : 1;
+		return [...matches.values()]
+			.sort((a, b) => rank(a) - rank(b) || b.match.length - a.match.length)
+			.slice(0, 20)
+			.map(entry => ({ ...(input.full ? itemJSON(entry.item) : itemSummary(entry.item)), match: entry.match }));
 	}
 
 	function getCollection(ref, libraryID) {
@@ -255,15 +477,7 @@ function createBridge(version, addonID) {
 			bridgeVersion: version,
 			ready: dataLoaded(),
 			zoteroVersion: Zotero.version,
-			endpoint: ZCB_ENDPOINT,
-			userLibraryID: Zotero.Libraries.userLibraryID,
-			capabilities: [
-				"status", "libraries.list", "selection.get", "item.get", "items.get",
-				"items.search", "items.recent", "item.update", "items.update",
-				"item.create", "item.importPrepared", "item.attach", "items.trash", "items.restore", "collections.list",
-				"collection.create", "collection.update", "duplicates.find", "items.select",
-				"attachments.rename", "bridge.update"
-			]
+			userLibraryID: Zotero.Libraries.userLibraryID
 		};
 	}
 
@@ -487,19 +701,24 @@ function createBridge(version, addonID) {
 				let collections = pane?.getSelectedCollections
 					? pane.getSelectedCollections()
 					: [pane?.getSelectedCollection()].filter(Boolean);
-				let collection = collections.length === 1 ? collections[0] : null;
 				return {
-					items: items.map(item => itemJSON(item, { children: !!input.children })),
-					collection: collection ? collectionJSON(collection) : null,
+					items: items.map(item => input.children
+						? itemJSON(item, { children: true, fullChildren: !!input.full })
+						: renderItem(item, input)),
 					collections: collections.map(collectionJSON)
 				};
 			}
 
 			case "item.get":
-				return itemJSON(await getItem(input.item), { children: !!input.children });
+				return itemJSON(await getItem(input.item), { children: !!input.children, fullChildren: !!input.full });
 
 			case "items.get":
-				return (await getItems(input.items)).map(item => itemJSON(item, { children: !!input.children }));
+				return (await getItems(input.items)).map(
+					item => itemJSON(item, { children: !!input.children, fullChildren: !!input.full })
+				);
+
+			case "items.find":
+				return findItems(input);
 
 			case "items.search": {
 				let libraryID = getLibraryID(input.libraryID);
@@ -512,28 +731,47 @@ function createBridge(version, addonID) {
 				if (input.collection && input.recursive) search.addCondition("recursive", "true");
 				if (input.itemType) search.addCondition("itemType", "is", input.itemType);
 				if (input.includeDeleted) search.addCondition("includeDeleted", "true");
-				let ids = [...new Set(await search.search())];
-				let items = await Zotero.Items.getAsync(ids);
+				let items = await Zotero.Items.getAsync([...new Set(await search.search())]);
+				// Notes, attachments, and annotations stand for the item they belong to.
+				if (!input.includeChildren && !input.itemType) {
+					items = topLevelItems(items).filter(item => input.includeDeleted || !item.deleted);
+				}
 				items.sort((a, b) => (b.dateModified || "").localeCompare(a.dateModified || ""));
-				let limit = Math.max(1, Math.min(Number(input.limit) || 50, 500));
-				return items.slice(0, limit).map(item => itemJSON(item));
+				let limit = Math.max(1, Math.min(Number(input.limit) || 20, 500));
+				let offset = Math.max(0, Number(input.offset) || 0);
+				return {
+					total: items.length,
+					...(offset ? { offset } : {}),
+					items: items.slice(offset, offset + limit).map(item => renderItem(item, input))
+				};
 			}
 
 			case "items.recent": {
 				let libraryID = getLibraryID(input.libraryID);
-				let limit = Math.max(1, Math.min(Number(input.limit) || 25, 500));
-				let ids = await Zotero.DB.columnQueryAsync(
-					"SELECT itemID FROM items WHERE libraryID=? ORDER BY dateModified DESC LIMIT ?",
-					[libraryID, limit]
-				);
-				return (await Zotero.Items.getAsync(ids)).map(item => itemJSON(item));
+				let limit = Math.max(1, Math.min(Number(input.limit) || 20, 500));
+				let sql = "SELECT itemID FROM items WHERE libraryID=? AND itemID NOT IN (SELECT itemID FROM deletedItems)"
+					+ " ORDER BY dateModified DESC LIMIT ? OFFSET ?";
+				if (input.includeChildren) {
+					let ids = await Zotero.DB.columnQueryAsync(sql, [libraryID, limit, 0]);
+					return (await Zotero.Items.getAsync(ids)).map(item => renderItem(item, input));
+				}
+				// An annotated or newly attached paper counts as recently changed.
+				let found = new Map();
+				for (let offset = 0, chunk = 200; found.size < limit; offset += chunk) {
+					let ids = await Zotero.DB.columnQueryAsync(sql, [libraryID, chunk, offset]);
+					for (let item of topLevelItems(await Zotero.Items.getAsync(ids))) {
+						if (!item.deleted && !found.has(item.id) && found.size < limit) found.set(item.id, item);
+					}
+					if (ids.length < chunk) break;
+				}
+				return [...found.values()].map(item => renderItem(item, input));
 			}
 
 			case "item.update": {
 				let item = await getItem(input.item);
 				let before = itemJSON(item);
 				await applyPatch(item, input.patch);
-				return { before, after: itemJSON(item) };
+				return updateResult(item, before, input.full);
 			}
 
 			case "items.update": {
@@ -558,13 +796,13 @@ function createBridge(version, addonID) {
 						await applyPatch(item, updates[index].patch);
 					}
 					catch (error) {
-						let applied = results.map(result => result.after.key);
+						let applied = results.map(result => result.key || result.after.key);
 						throw new Error(
 							`Update ${index} (item ${item.key}) failed after ${applied.length} item(s) were saved`
 							+ `${applied.length ? ` [${applied.join(", ")}]` : ""}: ${error.message || error}`
 						);
 					}
-					results.push({ before, after: itemJSON(item) });
+					results.push(updateResult(item, before, input.full));
 				}
 				return results;
 			}
@@ -614,7 +852,7 @@ function createBridge(version, addonID) {
 				}
 				return {
 					item: itemJSON(item),
-					attachments: imported.map(attachment => itemJSON(attachment))
+					attachments: imported.map(childSummary)
 				};
 			}
 
@@ -646,7 +884,7 @@ function createBridge(version, addonID) {
 				}
 				return {
 					item: itemJSON(item),
-					attachments: imported.map(attachment => itemJSON(attachment))
+					attachments: imported.map(childSummary)
 				};
 			}
 
@@ -654,22 +892,27 @@ function createBridge(version, addonID) {
 				// Without explicit refs, trash only a single selected item, never a whole selection.
 				let items = input.items?.length ? await getItems(input.items) : [await getItem(null)];
 				await Zotero.Items.trashTx(items.map(item => item.id));
-				return items.map(item => ({ id: item.id, key: item.key, deleted: true }));
+				return items.map(item => ({ key: item.key, deleted: true }));
 			}
 
 			case "items.restore": {
 				let items = await getItems(input.items);
-				for (let item of items) {
-					item.deleted = false;
-					await item.saveTx();
-				}
-				return items.map(item => itemJSON(item));
+				await Zotero.DB.executeTransaction(async () => {
+					for (let item of items) {
+						item.deleted = false;
+						await item.save();
+					}
+				});
+				return items.map(itemSummary);
 			}
 
 			case "collections.list": {
 				let libraryID = getLibraryID(input.libraryID);
-				let collections = Zotero.Collections.getByLibrary(libraryID, true) || [];
-				return collections.map(collectionJSON).sort((a, b) => a.name.localeCompare(b.name));
+				let collections = (Zotero.Collections.getByLibrary(libraryID, true) || []).filter(c => !c.deleted);
+				if (input.format !== "tree") {
+					return collections.map(collectionJSON).sort((a, b) => a.name.localeCompare(b.name));
+				}
+				return collectionTree(collections, input);
 			}
 
 			case "collection.create": {
@@ -712,10 +955,15 @@ function createBridge(version, addonID) {
 					if (seen.has(id)) continue;
 					let ids = duplicates.getSetItemsByItemID(id);
 					ids.forEach(value => seen.add(value));
-					if (ids.length > 1) groups.push((await Zotero.Items.getAsync(ids)).map(item => itemJSON(item)));
+					if (ids.length > 1) groups.push(ids);
 				}
-				let limit = Math.max(1, Math.min(Number(input.limit) || 50, 200));
-				return groups.slice(0, limit);
+				let limit = Math.max(1, Math.min(Number(input.limit) || 20, 200));
+				let offset = Math.max(0, Number(input.offset) || 0);
+				let page = [];
+				for (let ids of groups.slice(offset, offset + limit)) {
+					page.push((await Zotero.Items.getAsync(ids)).map(item => renderItem(item, input)));
+				}
+				return { total: groups.length, ...(offset ? { offset } : {}), groups: page };
 			}
 
 			default:

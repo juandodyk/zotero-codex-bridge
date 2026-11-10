@@ -243,5 +243,60 @@ class SelfUpdateTests(unittest.TestCase):
                 zotero_bridge.self_update("/x/zotero-codex-bridge-0.2.4.xpi", False)
 
 
+class CompactOutputTests(unittest.TestCase):
+    def run_and_print(self, *args, result):
+        with (
+            mock.patch.object(sys, "argv", [str(CLI_PATH), *args]),
+            mock.patch.object(zotero_bridge, "call", return_value=result),
+            mock.patch("builtins.print") as output,
+        ):
+            zotero_bridge.main()
+        return output.call_args.args[0]
+
+    def test_json_is_compact_by_default(self):
+        self.assertEqual(self.run_and_print("status", result={"a": [1, 2]}), '{"a":[1,2]}')
+
+    def test_pretty_indents(self):
+        self.assertIn("\n  ", self.run_and_print("--pretty", "status", result={"a": 1}))
+        self.assertIn("\n  ", self.run_and_print("status", "--pretty", result={"a": 1}))
+
+    def test_text_results_print_as_is(self):
+        self.assertEqual(self.run_and_print("collections", result="KEY Name"), "KEY Name")
+
+
+class FindCommandTests(unittest.TestCase):
+    def lookup(self, *args):
+        return run_cli("find", *args).call_args.args[1]
+
+    def test_detects_doi(self):
+        self.assertEqual(self.lookup("https://doi.org/10.1234/ab.c")["doi"], "https://doi.org/10.1234/ab.c")
+
+    def test_detects_isbn(self):
+        self.assertEqual(self.lookup("978-0-262-03384-8")["isbn"], "978-0-262-03384-8")
+
+    def test_other_text_is_a_title(self):
+        lookup = self.lookup("The Effects of Buy American")
+        self.assertEqual(lookup["title"], "The Effects of Buy American")
+        self.assertNotIn("doi", lookup)
+
+    def test_combines_flags(self):
+        lookup = self.lookup("--doi", "10.1/x", "--title", "A paper")
+        self.assertEqual((lookup["doi"], lookup["title"]), ("10.1/x", "A paper"))
+
+    def test_requires_something(self):
+        with self.assertRaisesRegex(zotero_bridge.BridgeError, "requires a DOI, ISBN, or title"):
+            run_cli("find")
+
+
+class CollectionsCommandTests(unittest.TestCase):
+    def test_defaults_to_tree(self):
+        input_data = run_cli("collections", "--depth", "2").call_args.args[1]
+        self.assertEqual((input_data["format"], input_data["depth"]), ("tree", 2))
+
+    def test_flat_rejects_tree_options(self):
+        with self.assertRaisesRegex(zotero_bridge.BridgeError, "--flat cannot be combined"):
+            run_cli("collections", "--flat", "--match", "x")
+
+
 if __name__ == "__main__":
     unittest.main()

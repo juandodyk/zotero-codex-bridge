@@ -31,7 +31,6 @@ test('Zotero 10 returns every selected collection without using the singular get
       getSelectedCollection: () => { throw new Error('Removed singular getter'); }
     });
     assert.deepEqual(result.collections.map(value => value.key), keys);
-    assert.equal(result.collection?.key ?? null, keys.length === 1 ? keys[0] : null);
   }
 });
 
@@ -39,10 +38,9 @@ test('Zotero 9 falls back to the singular getter', async () => {
   for (const selected of [false, collection('A')]) {
     const result = await selection({ getSelectedItems: () => [], getSelectedCollection: () => selected });
     assert.equal(result.collections.length, selected ? 1 : 0);
-    assert.equal(result.collection?.key ?? null, selected ? 'A' : null);
   }
 });
 
 test('selection is empty when no Zotero pane is active', async () => {
-  assert.deepEqual(await selection(null), { items: [], collection: null, collections: [] });
+  assert.deepEqual(await selection(null), { items: [], collections: [] });
 });

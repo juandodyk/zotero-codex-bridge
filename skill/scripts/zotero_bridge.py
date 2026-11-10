@@ -7,6 +7,7 @@ import argparse
 import errno
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -21,6 +22,8 @@ DEFAULT_TIMEOUT = 30
 # Attachment imports can take minutes, and Zotero keeps going after a client timeout.
 IMPORT_TIMEOUT = 600
 SEARCH_MODES = ["titleCreatorYear", "fields", "everything"]
+DOI_PATTERN = re.compile(r"^(https?://(dx\.)?doi\.org/|doi:\s*)?10\.\d{4,}/\S+$", re.IGNORECASE)
+ISBN_PATTERN = re.compile(r"^(97[89])?[\d -]{9,}[\dXx]$")
 
 
 class BridgeError(RuntimeError):
@@ -61,7 +64,7 @@ def call(action: str, input_data: dict[str, Any] | None = None, timeout: float =
         headers={
             "Content-Type": "application/json",
             "X-Codex-Zotero-Token": token(),
-            "User-Agent": "Zotero-Codex-Bridge-CLI/0.2",
+            "User-Agent": "Zotero-Codex-Bridge-CLI/0.3",
         },
     )
     try:
@@ -140,33 +143,70 @@ def item_refs(args: argparse.Namespace) -> list[dict[str, Any]]:
     return refs + [{"id": item_id} for item_id in args.id]
 
 
+def find_input(args: argparse.Namespace) -> dict[str, Any]:
+    lookup: dict[str, Any] = {"doi": args.doi, "isbn": args.isbn, "title": args.title}
+    if args.query:
+        query = args.query.strip()
+        if DOI_PATTERN.match(query):
+            lookup["doi"] = lookup["doi"] or query
+        elif ISBN_PATTERN.match(query) and len(re.sub(r"[^\dXx]", "", query)) in (10, 13):
+            lookup["isbn"] = lookup["isbn"] or query
+        else:
+            lookup["title"] = lookup["title"] or query
+    lookup = {name: value for name, value in lookup.items() if value}
+    if not lookup:
+        raise BridgeError("find requires a DOI, ISBN, or title")
+    return {**lookup, "libraryID": args.library_id, "full": args.full}
+
+
+def render(result: Any, pretty: bool) -> str:
+    if isinstance(result, str):
+        return result
+    if pretty:
+        return json.dumps(result, ensure_ascii=False, indent=2)
+    return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="Accepted for compatibility; output is always JSON")
+    parser.add_argument("--pretty", action="store_true", help="Indent JSON output for people")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    def command(name: str) -> argparse.ArgumentParser:
+    def command(name: str, full: str | None = None) -> argparse.ArgumentParser:
         child = sub.add_parser(name)
         child.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
+        child.add_argument("--pretty", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+        if full:
+            child.add_argument("--full", action="store_true", help=full)
         return child
 
     command("status")
 
-    selected = command("selected")
-    selected.add_argument("--children", action="store_true")
+    selected = command("selected", full="Complete records instead of one-line summaries")
+    selected.add_argument("--children", action="store_true", help="Complete records with attachments and notes")
 
-    get = command("get")
+    get = command("get", full="Complete child records instead of summaries")
     get.add_argument("--key")
     get.add_argument("--id", type=int)
     get.add_argument("--library-id", type=int)
     get.add_argument("--children", action="store_true")
 
-    search = command("search")
+    find = command("find", full="Complete records instead of summaries")
+    find.add_argument("query", nargs="?", help="A DOI, ISBN, or title (detected automatically)")
+    find.add_argument("--doi")
+    find.add_argument("--isbn")
+    find.add_argument("--title")
+    find.add_argument("--library-id", type=int)
+
+    search = command("search", full="Complete records instead of summaries")
     search.add_argument("query", nargs="?", help="Omit to list top-level items, e.g. of a collection")
     search.add_argument("--library-id", type=int)
     search.add_argument("--collection-key", help="Only items in this collection")
     search.add_argument("--recursive", action="store_true", help="With --collection-key, include subcollections")
-    search.add_argument("--limit", type=int, default=50)
+    search.add_argument("--limit", type=int, default=20)
+    search.add_argument("--offset", type=int, default=0)
+    search.add_argument("--include-children", action="store_true", help="Return matching notes and attachments themselves")
     search.add_argument(
         "--mode",
         choices=SEARCH_MODES,
@@ -176,11 +216,12 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--tag")
     search.add_argument("--item-type")
 
-    recent = command("recent")
+    recent = command("recent", full="Complete records instead of summaries")
     recent.add_argument("--library-id", type=int)
-    recent.add_argument("--limit", type=int, default=25)
+    recent.add_argument("--limit", type=int, default=20)
+    recent.add_argument("--include-children", action="store_true", help="List changed notes, attachments, and annotations")
 
-    update = command("update")
+    update = command("update", full="Return complete before and after records instead of the changes")
     update.add_argument("--key")
     update.add_argument("--id", type=int)
     update.add_argument("--library-id", type=int)
@@ -212,10 +253,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     collections = command("collections")
     collections.add_argument("--library-id", type=int)
+    collections.add_argument("--under", metavar="KEY", help="Only the subtree below this collection")
+    collections.add_argument("--match", metavar="TEXT", help="Collections whose name contains TEXT, with their paths")
+    collections.add_argument("--depth", type=int, help="Levels to show; deeper ones are counted as [+N]")
+    collections.add_argument("--flat", action="store_true", help="JSON list instead of the outline")
 
-    duplicates = command("duplicates")
+    duplicates = command("duplicates", full="Complete records instead of summaries")
     duplicates.add_argument("--library-id", type=int)
-    duplicates.add_argument("--limit", type=int, default=50)
+    duplicates.add_argument("--limit", type=int, default=20)
+    duplicates.add_argument("--offset", type=int, default=0)
 
     trash = command("trash")
     trash.add_argument("--key")
@@ -246,9 +292,11 @@ def main() -> int:
     if args.command == "status":
         result = call("status")
     elif args.command == "selected":
-        result = call("selection.get", {"children": args.children})
+        result = call("selection.get", {"children": args.children, "full": args.full})
     elif args.command == "get":
-        result = call("item.get", {"item": item_ref(args), "children": args.children})
+        result = call("item.get", {"item": item_ref(args), "children": args.children, "full": args.full})
+    elif args.command == "find":
+        result = call("items.find", find_input(args))
     elif args.command == "search":
         if args.recursive and not args.collection_key:
             raise BridgeError("--recursive requires --collection-key")
@@ -256,16 +304,28 @@ def main() -> int:
             "query": args.query,
             "libraryID": args.library_id,
             "limit": args.limit,
+            "offset": args.offset,
             "mode": args.mode,
             "tag": args.tag,
             "itemType": args.item_type,
             "collection": {"key": args.collection_key} if args.collection_key else None,
             "recursive": args.recursive,
+            "includeChildren": args.include_children,
+            "full": args.full,
         })
     elif args.command == "recent":
-        result = call("items.recent", {"libraryID": args.library_id, "limit": args.limit})
+        result = call("items.recent", {
+            "libraryID": args.library_id,
+            "limit": args.limit,
+            "includeChildren": args.include_children,
+            "full": args.full,
+        })
     elif args.command == "update":
-        result = call("item.update", {"item": item_ref(args), "patch": read_json(args.patch, "--patch")})
+        result = call("item.update", {
+            "item": item_ref(args),
+            "patch": read_json(args.patch, "--patch"),
+            "full": args.full,
+        })
     elif args.command == "import-prepared":
         attachments = read_json(args.attachments, "--attachments")
         if not isinstance(attachments, list):
@@ -292,9 +352,22 @@ def main() -> int:
     elif args.command == "rename-attachments":
         result = call("attachments.rename", {"items": item_refs(args) or None, "dryRun": args.dry_run})
     elif args.command == "collections":
-        result = call("collections.list", {"libraryID": args.library_id})
+        if args.flat and (args.under or args.match or args.depth):
+            raise BridgeError("--flat cannot be combined with --under, --match, or --depth")
+        result = call("collections.list", {
+            "libraryID": args.library_id,
+            "format": "flat" if args.flat else "tree",
+            "under": args.under,
+            "match": args.match,
+            "depth": args.depth,
+        })
     elif args.command == "duplicates":
-        result = call("duplicates.find", {"libraryID": args.library_id, "limit": args.limit})
+        result = call("duplicates.find", {
+            "libraryID": args.library_id,
+            "limit": args.limit,
+            "offset": args.offset,
+            "full": args.full,
+        })
     elif args.command == "trash":
         if not args.yes:
             raise BridgeError("Refusing recoverable deletion without --yes")
@@ -311,7 +384,7 @@ def main() -> int:
     else:
         parser.error("Unknown command")
 
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print(render(result, args.pretty))
     return 0
 
 
