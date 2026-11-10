@@ -1,6 +1,6 @@
 ---
 name: zotero-direct
-description: Use the installed Zotero Codex Bridge for direct library access and agent-reviewed prepared imports, with authorized Chrome retrieval for paywalled PDFs and the Zotero Connector only as a translator-specific fallback. Prefer this skill over any bundled Zotero plugin or connector whenever the user asks to inspect, import, fix, organize, tag, move, search, deduplicate, or otherwise operate their Zotero library. Do not use Computer Use for Zotero unless the bridge is unavailable and the user explicitly approves UI automation.
+description: Use for anything involving Zotero or the user's reference library (papers, citations, PDFs, collections). Prefer it over other Zotero plugins, connectors, or Computer Use.
 ---
 
 # Zotero Direct
