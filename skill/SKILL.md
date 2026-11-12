@@ -83,7 +83,7 @@ the scope before you apply a batch.
 
 1. Run `find` with the DOI, the title, or both. Do not create a provisional
    record. If the item exists without a PDF, get the PDF as in step 4 and add
-   it with `attach`. Check `get --children` first so you don't attach a
+   it with `attach` (or the downloader's `--attach`). Check `get --children` first so you don't attach a
    duplicate file.
 2. Choose the narrowest suitable collection. Start with `collections --depth 2`,
    then use `--under KEY` or `--match` to go deeper. Respect what the user says
@@ -93,10 +93,16 @@ the scope before you apply a batch.
    accents and identifiers as they appear in the source.
 4. Get the PDF:
    - For open access, use the publisher or repository PDF.
-   - For a paywalled paper, use the user's already-authorized Chrome session,
-     including institutional access.
+   - For a paywalled paper, use the PDF downloader
+     ([references/pdf-downloads.md](references/pdf-downloads.md)). It uses the
+     user's Chrome session, institutional access, and the WashU proxy, and
+     attaches to an existing item: create the record with `import-prepared`
+     and no attachments, then run it with `--key <new key> --doi ... --attach
+     --no-login-wait`. If the user asks for the published version, don't
+     substitute an author manuscript.
    - Never extract, store, or send cookies or credentials.
-5. Check that the download is really a PDF or EPUB and not a login page. Then
+5. If the downloader attached the PDF, skip to checking the record. Otherwise
+   check that the download is really a PDF or EPUB and not a login page. Then
    run `import-prepared` with the item JSON, the collection key, and an
    absolute temporary path. Its response contains the complete new record and
    its attachments: check the item type, metadata, collections, and the

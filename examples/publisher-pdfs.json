@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "jobs": [
+    {
+      "id": "colantone2018ajps",
+      "zotero_key": "EXAMPLE1",
+      "doi": "10.1111/ajps.12358"
+    },
+    {
+      "id": "colantone2018apsr",
+      "zotero_key": "EXAMPLE2",
+      "doi": "10.1017/S0003055417000685",
+      "pdf_urls": [
+        "https://www.cambridge.org/core/services/aop-cambridge-core/content/view/C843990101DB9232B654E77130F88398/S0003055417000685a.pdf/global-competition-and-brexit.pdf"
+      ]
+    }
+  ]
+}

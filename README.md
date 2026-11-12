@@ -7,6 +7,8 @@ Zotero Desktop without UI automation. The repository contains:
 - a Python CLI for stable, scriptable bridge operations;
 - a `zotero-direct` agent skill that teaches agents to prefer the bridge over UI automation;
 - build and skill-install scripts.
+- a resumable publisher-PDF downloader that uses Chrome's institutional access
+  and attaches files through the bridge.
 
 ## Security model
 
@@ -101,3 +103,59 @@ same attachment JSON:
 python3 skill/scripts/zotero_bridge.py attach --key ABCD2345 \
   --attachments @attachments.json --json
 ```
+
+## Publisher PDFs through Chrome
+
+```bash
+# Inspect the plan without opening Chrome, calling Zotero, or writing files.
+python3 skill/scripts/zotero_official_pdfs.py --manifest papers.json --dry-run
+
+# One paper, no manifest file.
+python3 skill/scripts/zotero_official_pdfs.py --key ABCD2345 --doi 10.1111/ajps.12358 --attach
+
+# Download through existing Chrome and attach to the specified Zotero records.
+python3 skill/scripts/zotero_official_pdfs.py --manifest papers.json --attach
+
+# Off campus: use WashU EZproxy and wait for your sign-in if needed.
+python3 skill/scripts/zotero_official_pdfs.py --manifest papers.json --attach --proxy washu
+```
+
+On macOS this needs only Python 3.11+ and Chrome. It opens direct publisher
+links in the background, correlates the requested URL with Chrome's download
+record, and never chooses an arbitrary recent PDF. Existing PDFs are skipped
+unless additions or explicitly listed replacements are requested. The default
+cache is `~/.cache/zotero-codex-bridge/pdfs`; reruns resume from an atomic
+journal. Cookies and institutional credentials stay in Chrome.
+
+The default `--proxy auto` tries direct access first and then WashU EZproxy if
+needed. `--proxy washu` avoids that initial direct attempt off campus;
+`--proxy off` disables automatic proxy routing. Hostnames use the same escaping
+as the WashU proxy extension (`-` → `--`, then `.` → `-`), without double proxying.
+If sign-in is needed, the helper brings its login tab forward, waits up to ten
+minutes for you to complete SSO/Duo, then resumes the PDF in the same session.
+Login checkpoints contain request hashes/tab IDs, never credentials or cookies.
+
+There are data-driven endpoint rules for Wiley, Taylor & Francis, Chicago,
+Springer/Palgrave, Nature, SAGE, and ACM, plus explicit URLs for other publishers.
+Other DOI families can use public citation metadata discovery (including
+Cambridge), or optional Playwright for session-based landing-page discovery.
+Both use metadata and article-specific links. Endpoint rules
+do not guarantee subscription access or bypass publisher access challenges.
+
+See [PDF download documentation](docs/pdf-downloads.md) for the
+manifest schema, installation, recovery, limitations, and extension points.
+An [example manifest](examples/publisher-pdfs.json) uses placeholder Zotero keys;
+replace them before attaching. `install-skill.sh` installs the downloader,
+modules, rules, and references for both agents. No extension upgrade is needed.
+
+## Checks
+
+```bash
+python3 -m unittest discover -s tests -p 'test_*.py'
+node --test tests/*.cjs
+for script in scripts/*.sh; do bash -n "$script" || exit; done
+```
+
+Python downloader tests are offline and do not open Chrome or modify Zotero.
+They exercise real SQLite download fixtures, interrupted-import checkpoints,
+replacement recovery, cache integrity, publisher extraction, and CLI behavior.
