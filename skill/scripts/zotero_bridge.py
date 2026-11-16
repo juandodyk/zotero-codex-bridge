@@ -159,6 +159,103 @@ def find_input(args: argparse.Namespace) -> dict[str, Any]:
     return {**lookup, "libraryID": args.library_id, "full": args.full}
 
 
+STORAGE = Path(os.environ.get("ZOTERO_STORAGE", "~/Zotero/storage")).expanduser()
+LIST_COMMANDS = {"selected", "find", "search", "recent", "duplicates"}
+NOISE_FIELDS = {"abstractNote", "rights", "accessDate", "libraryCatalog", "dateAdded", "dateModified",
+                "extra", "relations", "journalAbbreviation", "ISSN", "language", "shortTitle"}
+
+
+def summary_line(item: dict[str, Any]) -> str:
+    """One line per item: KEY type | creators | date | title | DOI | aN nN | match."""
+    counts = "".join(f"{p}{item[k]}" for k, p in (("attachments", "a"), ("notes", "n")) if item.get(k))
+    kind = item.get("itemType", "")
+    head = item.get("key", "?") + ("" if kind in ("", "journalArticle") else f" ({kind})")
+    parts = [head, item.get("creators") or "",
+             str(item.get("date") or "")[:10], item.get("title") or "", item.get("DOI") or "", counts,
+             ",".join(item.get("match") or [])]
+    while parts and not parts[-1]:
+        parts.pop()
+    return " | ".join(parts)
+
+
+def compact_creators(creators: Any) -> Any:
+    if not isinstance(creators, list):
+        return creators
+    names = []
+    for c in creators:
+        name = c.get("lastName") or c.get("name") or ""
+        if c.get("firstName"):
+            name += ", " + c["firstName"]
+        if c.get("creatorType") not in (None, "author"):
+            name += f" [{c['creatorType']}]"
+        names.append(name)
+    return "; ".join(names)
+
+
+def compact_child(child: Any) -> Any:
+    if not isinstance(child, dict):
+        return child
+    keep = {k: v for k, v in child.items() if k in ("key", "itemType", "contentType", "filename", "note")}
+    if keep.get("filename") and child.get("key"):
+        path = STORAGE / child["key"] / keep.pop("filename")
+        keep["path"] = str(path)
+    if keep.get("itemType") != "note" and "path" not in keep and child.get("title"):
+        keep["title"] = child["title"]
+    if isinstance(keep.get("note"), str) and len(keep["note"]) > 200:
+        keep["note"] = keep["note"][:200] + "…"
+    return keep
+
+
+def compact_record(record: Any) -> Any:
+    """Drop fields that rarely matter (abstract, rights, timestamps) and empty values."""
+    if not isinstance(record, dict):
+        return record
+    out = {}
+    for k, v in record.items():
+        if k in NOISE_FIELDS or v in ("", None, [], {}):
+            continue
+        if k == "creators":
+            v = compact_creators(v)
+        elif k == "children" and isinstance(v, list):
+            v = [compact_child(c) for c in v]
+        elif k == "attachments" and isinstance(v, list):
+            v = [compact_child(c) for c in v]
+        elif k == "tags" and isinstance(v, list):
+            v = [t.get("tag", t) if isinstance(t, dict) else t for t in v]
+        out[k] = v
+    return out
+
+
+def compact(command: str, result: Any, full: bool) -> Any:
+    if isinstance(result, str):
+        return result
+    if command in LIST_COMMANDS and not full:
+        items, header = result, ""
+        if isinstance(result, dict) and "items" in result:
+            items, header = result["items"], f"total {result.get('total', len(result['items']))}"
+        if isinstance(result, dict) and "groups" in result:
+            lines = [f"total {result.get('total')}"]
+            for n, group in enumerate(result["groups"], 1):
+                lines += [f"[{n}] " + summary_line(i) for i in group]
+            return "\n".join(lines)
+        if isinstance(items, list) and all(isinstance(i, dict) and "key" in i for i in items):
+            lines = ([header] if header else []) + [summary_line(i) for i in items]
+            return "\n".join(lines) if lines else "(none)"
+        return result
+    if command == "get":
+        return compact_record(result)
+    if command in ("attach", "import-prepared"):
+        if isinstance(result, dict):
+            item = result.get("item", result)
+            out = {"key": item.get("key"), "title": item.get("title")}
+            if item.get("collections"):
+                out["collections"] = item["collections"]
+            atts = result.get("attachments") or item.get("attachments") or item.get("children") or []
+            out["attachments"] = [compact_child(a) for a in atts]
+            return out
+    return result
+
+
 def render(result: Any, pretty: bool) -> str:
     if isinstance(result, str):
         return result
@@ -177,6 +274,8 @@ def build_parser() -> argparse.ArgumentParser:
         child = sub.add_parser(name)
         child.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
         child.add_argument("--pretty", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+        child.add_argument("--raw", action="store_true",
+                           help="Uncompacted bridge JSON (default output is compact)")
         if full:
             child.add_argument("--full", action="store_true", help=full)
         return child
@@ -278,6 +377,15 @@ def build_parser() -> argparse.ArgumentParser:
     update_bridge.add_argument("xpi", help="Path to a built zotero-codex-bridge-<version>.xpi")
     update_bridge.add_argument("--allow-same-version", action="store_true", help="Reinstall the running version")
 
+    collect = command("collect")
+    collect.add_argument("--collection-key", required=True)
+    collect.add_argument("--key", nargs="+", required=True, help="Item keys to add (or remove with --remove)")
+    collect.add_argument("--remove", action="store_true")
+
+    text = command("text")
+    text.add_argument("--key", nargs="+", required=True, help="Parent item keys")
+    text.add_argument("--out", required=True, help="Directory for <KEY>.txt (pdftotext -layout)")
+
     raw = command("raw")
     raw.add_argument("action")
     raw.add_argument("--input", default="{}")
@@ -378,12 +486,38 @@ def main() -> int:
         result = call("items.restore", {"items": [ref] if ref else None})
     elif args.command == "self-update":
         result = self_update(args.xpi, args.allow_same_version)
+    elif args.command == "collect":
+        op = "collectionsRemove" if args.remove else "collectionsAdd"
+        updates = [{"item": {"key": k}, "patch": {op: [args.collection_key]}} for k in args.key]
+        changed = call("items.update", {"updates": updates})
+        result = {"changed": len([c for c in changed if c.get("changed")]) if isinstance(changed, list) else changed,
+                  "of": len(args.key)}
+    elif args.command == "text":
+        import subprocess
+        out = Path(args.out).expanduser()
+        out.mkdir(parents=True, exist_ok=True)
+        lines = []
+        for k in args.key:
+            item = call("item.get", {"item": {"key": k}, "children": True})
+            pdfs = [c for c in item.get("children") or [] if c.get("contentType") == "application/pdf"]
+            files = sorted(STORAGE.joinpath(pdfs[0]["key"]).glob("*.pdf")) if pdfs else []
+            if not files:
+                lines.append(f"{k} | no PDF")
+                continue
+            target = out / f"{k}.txt"
+            subprocess.run(["pdftotext", "-layout", str(files[0]), str(target)], capture_output=True)
+            size = target.stat().st_size if target.exists() else 0
+            lines.append(f"{k} | {size // 1000} KB | {target}" if size else f"{k} | pdftotext failed")
+        result = "\n".join(lines)
     elif args.command == "raw":
         timeout = IMPORT_TIMEOUT if args.action in ("item.importPrepared", "item.attach") else DEFAULT_TIMEOUT
         result = call(args.action, read_json(args.input, "--input"), timeout=timeout)
     else:
         parser.error("Unknown command")
 
+    if not (args.raw or args.json):
+        result = compact(args.command, result,
+                         bool(getattr(args, "full", False) or getattr(args, "children", False)))
     print(render(result, args.pretty))
     return 0
 

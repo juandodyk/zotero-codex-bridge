@@ -1,5 +1,6 @@
 """Data-driven publisher endpoints plus conservative landing-page extraction."""
 from html.parser import HTMLParser
+import json
 from pathlib import Path
 import re
 import urllib.request
@@ -7,6 +8,14 @@ from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit, parse_qs
 
 from .model import PDFError, checked_url, read_json
 from .proxy import proxy_suffix, proxify, unproxify
+
+
+# Atypon hosts whose landing pages map to /doi/pdf/; True adds ?download=true.
+ATYPON_PDF_HOSTS = {
+    "www.tandfonline.com": True, "tandfonline.com": True,
+    "journals.sagepub.com": True, "www.journals.uchicago.edu": True,
+    "journals.uchicago.edu": True, "dl.acm.org": False,
+}
 
 
 def normalize_pdf_url(url):
@@ -19,11 +28,13 @@ def normalize_pdf_url(url):
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     path = parts.path
+    # Atypon article pages (/doi/full|abs|epdf|reader/<doi>) map to the PDF endpoint.
+    landing = re.compile(r"^/doi/(?:full|abs|epdf|reader|epub)/(?=10\.)")
     if host == "onlinelibrary.wiley.com":
-        path = path.replace("/doi/epdf/", "/doi/pdfdirect/")
-    if host == "www.tandfonline.com" or host == "tandfonline.com":
-        path = path.replace("/doi/epdf/", "/doi/pdf/")
-        if "/doi/pdf/" in path:
+        path = landing.sub("/doi/pdfdirect/", path)
+    if host in ATYPON_PDF_HOSTS:
+        path = landing.sub("/doi/pdf/", path)
+        if "/doi/pdf/" in path and ATYPON_PDF_HOSTS[host]:
             query = dict(parse_qsl(parts.query))
             query["download"] = "true"
             return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
@@ -57,9 +68,9 @@ class PublisherRules:
                     raise PDFError("Publisher DOI prefixes must start with 10. and include /")
             for template in rule["pdf_urls"]:
                 try:
-                    checked_url(template.format(doi="10.1234/example", suffix="example"))
+                    checked_url(template.format(doi="10.1234/example", suffix="example", suffix_nodots="example"))
                 except (KeyError, ValueError, TypeError, AttributeError) as error:
-                    raise PDFError("Invalid publisher URL template; use {doi} or {suffix}") from error
+                    raise PDFError("Invalid publisher URL template; use {doi}, {suffix} or {suffix_nodots}") from error
             result[rule["name"]] = rule
         return result
 
@@ -70,9 +81,36 @@ class PublisherRules:
         for rule in self.rules:
             if job.doi and any(job.doi.lower().startswith(p.lower()) for p in rule["doi_prefixes"]):
                 values = {"doi": quote(job.doi, safe="/.:()-_"),
-                          "suffix": quote(job.doi.split("/", 1)[1], safe="/.:()-_")}
+                          "suffix": quote(job.doi.split("/", 1)[1], safe="/.:()-_"),
+                          "suffix_nodots": quote(job.doi.split("/", 1)[1].replace(".", ""), safe="/:()-_")}
                 urls.extend(normalize_pdf_url(t.format(**values)) for t in rule["pdf_urls"])
+        if not urls and job.doi and job.doi.lower().startswith("10.1016/"):
+            # ScienceDirect serves a "Security verification" page to
+            # script-driven tabs; never try to get past it. Point the agent at
+            # the click flow instead (references/pdf-downloads.md).
+            pages = [u.split("/pdfft")[0] for u in elsevier_urls(job.doi)]
+            raise PDFError("script-resistant: ScienceDirect blocks script-driven tabs. Use the click flow "
+                           "(Chrome extension clicks View PDF, then zotero_tab_pdf.py). Article page: "
+                           + (pages[0] if pages else "https://doi.org/" + job.doi))
         return list(dict.fromkeys(urls))
+
+
+def elsevier_urls(doi, timeout=15):
+    """ScienceDirect PDF URLs need the article PII, which Crossref lists publicly."""
+    api = "https://api.crossref.org/works/" + quote(doi, safe="/.:()-_")
+    request = urllib.request.Request(api, headers={"User-Agent": "Zotero-Codex-PDFDownloader/1.0"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            message = json.loads(response.read(2 * 1024 * 1024)).get("message", {})
+    except Exception:
+        return []
+    piis = []
+    for value in message.get("alternative-id") or []:
+        pii = re.sub(r"[^0-9A-Za-z]", "", str(value))
+        if re.fullmatch(r"[SB]\d{4}\d{3}[\dX]\d+[\dX]?", pii, re.I) or (len(pii) == 17 and pii[0] in "SB"):
+            piis.append(pii.upper())
+    return [f"https://www.sciencedirect.com/science/article/pii/{pii}/pdfft?isDTMRedir=true&download=true"
+            for pii in dict.fromkeys(piis)]
 
 
 class PDFLinks(HTMLParser):

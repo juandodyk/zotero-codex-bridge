@@ -21,6 +21,29 @@ SCRIPT = '''on run argv
       end if
       return (id of t as text)
     end if
+    if operation is "urls" then
+      -- URLs of tabs whose URL starts with the given prefix only.
+      set found to {}
+      repeat with w in windows
+        repeat with t in tabs of w
+          if (URL of t) starts with (item 2 of argv) then set end of found to (URL of t)
+        end repeat
+      end repeat
+      set AppleScript's text item delimiters to linefeed
+      return found as text
+    end if
+    if operation is "find" then
+      -- Return only the IDs of tabs whose URL starts with the given prefix;
+      -- other tabs' URLs never leave Chrome.
+      set found to {}
+      repeat with w in windows
+        repeat with t in tabs of w
+          if (URL of t) starts with (item 2 of argv) then set end of found to (id of t as text)
+        end repeat
+      end repeat
+      set AppleScript's text item delimiters to ","
+      return found as text
+    end if
     set targetID to item 2 of argv
     repeat with w in windows
       repeat with n from 1 to count of tabs of w
@@ -36,6 +59,10 @@ SCRIPT = '''on run argv
             activate
           else if operation is "close" then
             close t
+          else if operation is "save" then
+            -- In Chrome's PDF viewer this writes the raw PDF bytes (Chrome may
+            -- append its own extension to the requested path).
+            save t in POSIX file (item 3 of argv) as "only html"
           end if
           return "ok"
         end if
@@ -77,3 +104,18 @@ class ChromeTab:
 
     def close(self):
         self._call("close", self.id)
+
+    @classmethod
+    def find(cls, prefix):
+        """Tabs whose URL starts with prefix (IDs only)."""
+        ids = cls()._call("find", prefix)
+        return [cls(i) for i in ids.split(",") if i.strip().isdigit()]
+
+    @classmethod
+    def urls(cls, prefix):
+        """URLs of tabs whose URL starts with prefix (nothing else leaves Chrome)."""
+        return [u for u in cls()._call("urls", prefix).splitlines() if u.strip()]
+
+    def save(self, path):
+        """Save the tab's current document (the raw PDF when Chrome shows it inline)."""
+        self._call("save", self.id, path)

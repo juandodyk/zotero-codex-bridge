@@ -212,6 +212,9 @@ class SystemChrome:
                     pdf_digest(destination, self.max_bytes)
                     return
                 stable = stamp
+            if (tab and gate and not download_started and not loading
+                    and self._save_inline_pdf(tab, current_url, url, gate.settings.suffix, destination)):
+                return
             if gate:
                 if tab and time.monotonic() >= next_observation:
                     try:
@@ -230,6 +233,57 @@ class SystemChrome:
         raise PDFError(f"Chrome did not complete this URL's download in {self.timeout:g}s. "
                        "Check campus/VPN access, download prompts, or use --foreground. "
                        "No unrelated PDF was selected")
+
+    def _save_inline_pdf(self, tab, current_url, url, suffix, destination):
+        """Chrome shows many publisher PDFs inline instead of downloading them.
+
+        When the owned tab has settled on the requested resource's host (not a
+        login page), ask Chrome to save the document and accept it only if the
+        bytes are a real PDF. Attempts are throttled per tab.
+        """
+        now = time.monotonic()
+        if not current_url or current_url in {"about:blank", "chrome://newtab/", "chrome://newtab"}:
+            return False
+        if is_login_url(current_url, suffix) or not same_resource_host(current_url, url, suffix):
+            self._inline_seen = None
+            return False
+        seen = getattr(self, "_inline_seen", None)
+        if not seen or seen[0] != (tab.id, current_url):
+            self._inline_seen = ((tab.id, current_url), now, 0.0)
+            return False
+        _, first, last_try = seen
+        if now - first < 3 or now - last_try < 3:
+            return False
+        self._inline_seen = ((tab.id, current_url), first, now)
+        stem = destination.with_name(destination.stem + ".inline")
+        for old in destination.parent.glob(stem.name + "*"):
+            old.unlink(missing_ok=True)
+        try:
+            tab.save(str(stem))
+        except PDFError:
+            return False
+        for _ in range(40):  # Chrome writes asynchronously.
+            saved = [p for p in destination.parent.glob(stem.name + "*") if p.is_file()]
+            if saved and not any(p.name.endswith(".crdownload") for p in saved):
+                break
+            time.sleep(0.25)
+        ok = False
+        for candidate in sorted(destination.parent.glob(stem.name + "*")):
+            if not ok and candidate.is_file():
+                try:
+                    with open(candidate, "rb") as handle:
+                        is_pdf = handle.read(5) == b"%PDF-"
+                    if is_pdf:
+                        shutil.copyfile(candidate, destination)
+                        pdf_digest(destination, self.max_bytes)
+                        ok = True
+                except (OSError, PDFError):
+                    destination.unlink(missing_ok=True)
+            if candidate.is_dir():
+                shutil.rmtree(candidate, ignore_errors=True)  # "complete" saves add a _files dir
+            else:
+                candidate.unlink(missing_ok=True)
+        return ok
 
     def _files(self, pattern):
         files = {}

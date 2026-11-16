@@ -148,6 +148,12 @@ An [example manifest](examples/publisher-pdfs.json) uses placeholder Zotero keys
 replace them before attaching. `install-skill.sh` installs the downloader,
 modules, rules, and references for both agents. No extension upgrade is needed.
 
+For publishers that only work in a real tab (and ScienceDirect's click flow),
+`skill/scripts/zotero_tab_pdf.py` opens one paper in a background Chrome tab,
+follows the page's own PDF link, checks the PDF against the item's title, and
+attaches it; it can also attach a PDF that is already open in a tab or on disk.
+See `skill/references/pdf-downloads.md`.
+
 ## Checks
 
 ```bash

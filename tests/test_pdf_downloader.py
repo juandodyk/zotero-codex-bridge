@@ -105,7 +105,13 @@ class PublisherTests(TemporaryTest):
     def test_explicit_urls_override_rules_and_epdf_readers_are_normalized(self):
         for url, expected in [
             ("https://onlinelibrary.wiley.com/doi/epdf/10.1111/a", "https://onlinelibrary.wiley.com/doi/pdfdirect/10.1111/a"),
-            ("https://www.tandfonline.com/doi/epdf/10.1080/a?needAccess=true", "https://www.tandfonline.com/doi/pdf/10.1080/a?needAccess=true&download=true")]:
+            ("https://www.tandfonline.com/doi/epdf/10.1080/a?needAccess=true", "https://www.tandfonline.com/doi/pdf/10.1080/a?needAccess=true&download=true"),
+            ("https://www.tandfonline.com/doi/full/10.1080/13501763.2015.1008556", "https://www.tandfonline.com/doi/pdf/10.1080/13501763.2015.1008556?download=true"),
+            ("https://www.tandfonline.com/doi/abs/10.1080/a", "https://www.tandfonline.com/doi/pdf/10.1080/a?download=true"),
+            ("https://journals.sagepub.com/doi/full/10.1177/a", "https://journals.sagepub.com/doi/pdf/10.1177/a?download=true"),
+            ("https://onlinelibrary.wiley.com/doi/full/10.1111/a", "https://onlinelibrary.wiley.com/doi/pdfdirect/10.1111/a"),
+            ("https://dl.acm.org/doi/abs/10.1145/a", "https://dl.acm.org/doi/pdf/10.1145/a"),
+            ("https://www-tandfonline-com.libproxy.washu.edu/doi/full/10.1080/a", "https://www-tandfonline-com.libproxy.washu.edu/doi/pdf/10.1080/a?download=true")]:
             self.assertEqual(normalize_pdf_url(url), expected)
             self.assertEqual(PublisherRules().urls(replace(JOB, pdf_urls=(url,))), [expected])
 
@@ -594,9 +600,8 @@ class CLITests(TemporaryTest):
         self.assertEqual(stdout.getvalue().count("\n"), 1)
         summary = json.loads(stdout.getvalue())
         self.assertNotIn("report", summary)
-        result = summary["results"][0]
-        self.assertEqual((result["id"], result["status"]), (JOB.zotero_key, "downloaded"))
-        self.assertTrue(Path(result["path"]).is_file())
+        self.assertEqual(list(summary), ["ok", "downloaded"])
+        self.assertTrue(Path(summary["downloaded"][JOB.zotero_key]).is_file())
 
     def test_inline_manifest_single_object_and_default_id(self):
         from zotero_pdf.model import manifest_arg
@@ -641,8 +646,15 @@ class CLITests(TemporaryTest):
             code = cli.main(["--manifest", str(manifest), "--output", str(self.root / "out"),
                              "--browser", "system", "--attach", "--json"])
         self.assertEqual(code, 1)
-        self.assertEqual([r["status"] for r in json.loads(stdout.getvalue())["results"]], ["failed", "not-run"])
+        summary = json.loads(stdout.getvalue())
+        self.assertEqual((list(summary["failed"]), summary["not_run"]), (["one"], ["two"]))
         self.assertEqual(bridge.attach_count, 1)
+
+    def test_compact_groups_ids_by_status(self):
+        results = [{"id": "one", "status": "failed", "error": "x", "login_pending": True},
+                   {"id": "two", "status": "not-run"}, {"id": "three", "status": "attached", "key": "K"}]
+        self.assertEqual(cli.compact(results), {"failed": {"one": "x [login_pending]"},
+                                                "not_run": ["two"], "attached": ["three"]})
 
     def test_installer_copies_executable_modules_rules_and_references_for_both_agents(self):
         import os
@@ -654,6 +666,7 @@ class CLITests(TemporaryTest):
             installed = root / "zotero-direct"
             self.assertTrue((installed / "references/pdf-downloads.md").is_file())
             self.assertTrue((installed / "docs/API.md").is_file())
+            self.assertTrue(os.access(installed / "scripts/zotero_tab_pdf.py", os.X_OK))
             completed = subprocess.run([sys.executable, str(installed / "scripts/zotero_official_pdfs.py"),
                                         "--manifest", str(self.manifest()), "--dry-run"],
                                        capture_output=True, text=True, check=True)

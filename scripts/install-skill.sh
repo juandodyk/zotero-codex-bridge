@@ -12,6 +12,7 @@ install_to() {
   chmod 644 "$target_dir/SKILL.md"
   install -m 755 "$project_dir/skill/scripts/zotero_bridge.py" "$target_dir/scripts/zotero_bridge.py"
   install -m 755 "$project_dir/skill/scripts/zotero_official_pdfs.py" "$target_dir/scripts/zotero_official_pdfs.py"
+  install -m 755 "$project_dir/skill/scripts/zotero_tab_pdf.py" "$target_dir/scripts/zotero_tab_pdf.py"
   for source in "$project_dir/skill/scripts/zotero_pdf/"*.py "$project_dir/skill/scripts/zotero_pdf/"*.json; do
     install -m 644 "$source" "$target_dir/scripts/zotero_pdf/"
   done

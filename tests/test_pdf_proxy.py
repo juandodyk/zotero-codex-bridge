@@ -350,8 +350,8 @@ class LoginCLITests(TemporaryTest):
                              "--browser", "system", "--proxy", "washu", "--no-login-wait", "--json"])
         self.assertEqual(code, 3)
         result = json.loads(output.getvalue())
-        self.assertEqual([r["status"] for r in result["results"]], ["failed", "not-run"])
-        self.assertTrue(result["results"][0]["login_pending"])
+        self.assertEqual((list(result["failed"]), result["not_run"]), (["one"], ["two"]))
+        self.assertIn("[login_pending]", result["failed"]["one"])
         self.assertEqual(len(backend.auth), 1)
 
 

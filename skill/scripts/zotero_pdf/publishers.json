@@ -5,8 +5,11 @@
     {"name": "Taylor & Francis", "doi_prefixes": ["10.1080/"], "pdf_urls": ["https://www.tandfonline.com/doi/pdf/{doi}?download=true"]},
     {"name": "University of Chicago Press", "doi_prefixes": ["10.1086/"], "pdf_urls": ["https://www.journals.uchicago.edu/doi/pdf/{doi}?download=true"]},
     {"name": "Springer / Palgrave", "doi_prefixes": ["10.1007/", "10.1057/"], "pdf_urls": ["https://link.springer.com/content/pdf/{doi}.pdf"]},
-    {"name": "Nature", "doi_prefixes": ["10.1038/"], "pdf_urls": ["https://www.nature.com/articles/{suffix}.pdf"]},
+    {"name": "Nature", "doi_prefixes": ["10.1038/"], "pdf_urls": ["https://www.nature.com/articles/{suffix}.pdf", "https://www.nature.com/articles/{suffix_nodots}.pdf"]},
     {"name": "SAGE", "doi_prefixes": ["10.1177/"], "pdf_urls": ["https://journals.sagepub.com/doi/pdf/{doi}?download=true"]},
-    {"name": "ACM", "doi_prefixes": ["10.1145/"], "pdf_urls": ["https://dl.acm.org/doi/pdf/{doi}"]}
+    {"name": "ACM", "doi_prefixes": ["10.1145/"], "pdf_urls": ["https://dl.acm.org/doi/pdf/{doi}"]},
+    {"name": "NBER", "doi_prefixes": ["10.3386/"], "pdf_urls": ["https://www.nber.org/system/files/working_papers/{suffix}/{suffix}.pdf"]},
+    {"name": "PNAS", "doi_prefixes": ["10.1073/"], "pdf_urls": ["https://www.pnas.org/doi/pdf/{doi}?download=true"]},
+    {"name": "De Gruyter", "doi_prefixes": ["10.1515/"], "pdf_urls": ["https://www.degruyter.com/document/doi/{doi}/pdf"]}
   ]
 }

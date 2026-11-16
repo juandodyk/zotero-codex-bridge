@@ -53,10 +53,24 @@ def parser():
     result.add_argument("--dry-run", action="store_true", help="Validate and print the plan; no browser, bridge, or cache changes")
     result.add_argument("--verbose", action="store_true", help="Progress messages on stderr")
     result.add_argument("--pretty", action="store_true", help="Indent JSON output for people")
+    result.add_argument("--full", action="store_true", help="Per-job result list instead of ids grouped by status")
     # Accepted for compatibility: output is always JSON and progress is opt-in.
     result.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
     result.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)
     return result
+
+
+def compact(results):
+    """Group job ids by status; only failures keep their message."""
+    out = {}
+    for r in results:
+        if r["status"] == "failed":
+            out.setdefault("failed", {})[r["id"]] = r["error"] + (" [login_pending]" if r.get("login_pending") else "")
+        elif r["status"] == "downloaded" and r.get("path"):
+            out.setdefault("downloaded", {})[r["id"]] = r["path"]
+        else:
+            out.setdefault(r["status"].replace("-", "_"), []).append(r["id"])
+    return out
 
 
 def emit(data, pretty=False):
@@ -172,9 +186,12 @@ def main(argv=None):
                                            for rest in jobs[len(results):])
                             break  # No more writes while an import is uncertain.
                 failed = sum(r["status"] in {"failed", "not-run"} for r in results)
-                summary = {"ok": not failed, "results": results}
-                if failed:
-                    summary["report"] = str(journal.path)
+                if args.full:
+                    summary = {"ok": not failed, "results": results}
+                    if failed:
+                        summary["report"] = str(journal.path)
+                else:
+                    summary = {"ok": not failed, **compact(results)}
                 emit(summary, args.pretty)
                 return 3 if any(r.get("login_pending") for r in results) else (1 if failed else 0)
         finally:

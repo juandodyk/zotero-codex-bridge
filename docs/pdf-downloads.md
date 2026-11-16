@@ -264,11 +264,14 @@ protection if a cache was lost, but do not replace the journal's import record.
 ## Output
 
 stdout is always a single compact JSON object; nothing else is printed unless
-`--verbose` is given or the helper is waiting for sign-in. A run returns
-`{"ok": bool, "results": [...]}`, adding `"report"` (the journal path) only when
-something failed. Each result has `id` and `status` (`downloaded`, `attached`,
-`skipped-existing-pdf`, `failed`, `not-run`), plus `path` for downloads, `key`
-for the new attachment, `error`, or `login_pending`. A preflight error is
+`--verbose` is given or the helper is waiting for sign-in. By default a run
+groups job ids by status: `{"ok": bool, "attached": [ids], "downloaded": {id: path},
+"skipped_existing_pdf": [ids], "failed": {id: error}, "not_run": [ids]}`; a
+failure that needs sign-in ends in ` [login_pending]`. `--full` returns the
+per-job list instead, `{"ok": bool, "results": [...]}`, adding `"report"` (the
+journal path) only when something failed. Each result has `id` and `status`,
+plus `path` for downloads, `key` for the new attachment, `error`, or
+`login_pending`. A preflight error is
 `{"ok": false, "error": "..."}`. `--dry-run` prints `{"jobs": [...]}` with the
 resolved `urls` (proxied with `--proxy washu`), `discover: true` when no rule
 applies, and `trash` for listed replacements.
