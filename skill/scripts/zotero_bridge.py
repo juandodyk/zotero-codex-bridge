@@ -21,6 +21,7 @@ DEFAULT_TOKEN_FILE = Path.home() / ".codex" / "zotero-bridge-token"
 DEFAULT_TIMEOUT = 30
 # Attachment imports can take minutes, and Zotero keeps going after a client timeout.
 IMPORT_TIMEOUT = 600
+BOOKMARK_TIMEOUT = 1800
 SEARCH_MODES = ["titleCreatorYear", "fields", "everything"]
 DOI_PATTERN = re.compile(r"^(https?://(dx\.)?doi\.org/|doi:\s*)?10\.\d{4,}/\S+$", re.IGNORECASE)
 ISBN_PATTERN = re.compile(r"^(97[89])?[\d -]{9,}[\dXx]$")
@@ -350,6 +351,14 @@ def build_parser() -> argparse.ArgumentParser:
     rename.add_argument("--library-id", type=int)
     rename.add_argument("--dry-run", action="store_true", help="Report the new names without renaming")
 
+    bookmarks = command("bookmarks")
+    bookmarks.add_argument("--key", action="append", default=[], help="PDF attachment or parent key; repeat for batches")
+    bookmarks.add_argument("--id", type=int, action="append", default=[], help="PDF attachment or parent ID")
+    bookmarks.add_argument("--library-id", type=int)
+    bookmarks.add_argument("--refresh", action="store_true", help="Update titles of uniquely matched existing bookmarks")
+    bookmarks.add_argument("--apply", action="store_true", help="Write verified bookmarks into the existing attachment")
+    bookmarks.add_argument("--choices", help="Reviewed candidate IDs, levels, and optional titles as JSON or @file; one PDF only")
+
     collections = command("collections")
     collections.add_argument("--library-id", type=int)
     collections.add_argument("--under", metavar="KEY", help="Only the subtree below this collection")
@@ -509,8 +518,48 @@ def main() -> int:
             size = target.stat().st_size if target.exists() else 0
             lines.append(f"{k} | {size // 1000} KB | {target}" if size else f"{k} | pdftotext failed")
         result = "\n".join(lines)
+    elif args.command == "bookmarks":
+        refs = item_refs(args)
+        payload = {"apply": args.apply}
+        if args.refresh:
+            payload["refresh"] = True
+        if refs:
+            payload["items"] = refs
+        if args.choices is not None:
+            payload["choices"] = read_json(args.choices, "--choices")
+        result = call("attachments.bookmark", payload, timeout=BOOKMARK_TIMEOUT)
+        if not (args.raw or args.json or args.pretty):
+            lines = []
+            for entry in result:
+                suffix = entry.get("error", "")
+                if entry.get("count"):
+                    label = "title updates" if args.refresh else "bookmarks"
+                    suffix = f"{entry['count']} {label}"
+                if entry.get("unresolved"):
+                    suffix += f" ({entry['unresolved']} unresolved)"
+                if entry.get("titleWarnings"):
+                    suffix += f" ({len(entry['titleWarnings'])} titles to review)"
+                lines.append(" | ".join(filter(None, [entry["key"], entry["status"], suffix])))
+                if not args.apply:
+                    changes = {change["id"]: change["oldTitle"] for change in entry.get("changes", [])}
+                    for candidate in entry.get("candidates", []):
+                        page = candidate["page"] if candidate["page"] is not None else "?"
+                        mark = "" if candidate.get("suggested", True) else " (review destination)"
+                        if "titleReview" in candidate:
+                            mark += " (review title)"
+                        old = changes.get(candidate["id"])
+                        label = f"{old} → {candidate['title']}" if old is not None else candidate["title"]
+                        lines.append(f"  {candidate['id']} depth {candidate['level']} p{page} {label}{mark}")
+            print("\n".join(lines) if lines else "No eligible PDF attachments")
+        else:
+            print(render(result, args.pretty))
+        return int(any(entry["status"] == "error" for entry in result))
     elif args.command == "raw":
-        timeout = IMPORT_TIMEOUT if args.action in ("item.importPrepared", "item.attach") else DEFAULT_TIMEOUT
+        timeout = {
+            "item.importPrepared": IMPORT_TIMEOUT,
+            "item.attach": IMPORT_TIMEOUT,
+            "attachments.bookmark": BOOKMARK_TIMEOUT,
+        }.get(args.action, DEFAULT_TIMEOUT)
         result = call(args.action, read_json(args.input, "--input"), timeout=timeout)
     else:
         parser.error("Unknown command")

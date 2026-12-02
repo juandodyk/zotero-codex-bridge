@@ -25,6 +25,7 @@ zb selected [--children] / zb recent [--limit N] / zb duplicates
 zb collections --match "text" | --under K | --depth 2
 zb collect --collection-key C --key K1 K2 ... [--remove]   # batch collection membership
 zb text --key K1 K2 ... --out DIR   # pdftotext -layout each item's PDF to DIR/KEY.txt
+zb bookmarks --key K [--key K2] [--refresh] [--apply]  # preview or embed PDF outlines; requires Lossless OCR 1.9+
 zb update --key K --patch '{"fields":{"title":"..."}}'      # returns {key, changed}
 zb import-prepared --data @item.json --attachments @atts.json --collection-key K
 zb attach --key K --attachments '[{"path":"/abs/x.pdf"}]'
@@ -47,6 +48,15 @@ PDF text lives at the attachment `path` (`~/Zotero/storage/<ATTKEY>/`); use
   `parentKey`, `inPublications`, `deleted`. Report `changed` to the user.
 - Batches: `zb collect` for membership; otherwise `raw items.update --input
   '{"updates":[{"item":{"key":K},"patch":{...}}]}'` (validates all first).
+
+For bookmarks, run the local preview first. If the result is clear and the
+user asked for embedded bookmarks, rerun with `--apply`. For unresolved
+entries use the compact candidate list (or `--json`) and only the relevant
+contents or heading excerpts. For one PDF, `--choices @file.json --apply`
+accepts reviewed candidate IDs and nesting levels from that preview. Existing
+bookmarks and Zotero attachment keys are preserved. Use `--refresh` with
+Lossless OCR 1.9.4+ to preview safe title updates on an existing outline.
+Add `--apply` when the user authorizes them.
 
 ## Saving a paper
 

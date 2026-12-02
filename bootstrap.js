@@ -645,6 +645,30 @@ function createBridge(version, addonID) {
 		return results;
 	}
 
+	async function bookmarkAttachments(input) {
+		let service = Zotero.LosslessOCRBookmarks;
+		if (typeof service?.run !== "function") {
+			throw new Error("Enable Lossless OCR for Zotero 1.9.0 or newer to generate PDF bookmarks.");
+		}
+		if (input.items !== undefined && (!Array.isArray(input.items) || !input.items.length)) {
+			throw new Error("items must be a nonempty array of item references.");
+		}
+		if (input.apply !== undefined && typeof input.apply !== "boolean") {
+			throw new Error("apply must be true or false.");
+		}
+		if (input.refresh !== undefined && typeof input.refresh !== "boolean") {
+			throw new Error("refresh must be true or false.");
+		}
+		if (input.refresh && service.supportsRefresh !== true) {
+			throw new Error("Update Lossless OCR for Zotero to 1.9.4 or newer for bookmark refresh.");
+		}
+		if (input.choices !== undefined && !Array.isArray(input.choices)) {
+			throw new Error("choices must be an array of candidate IDs and levels.");
+		}
+		let items = await getItems(input.items);
+		return service.run(items, { apply: input.apply === true, refresh: input.refresh === true, choices: input.choices });
+	}
+
 	// Upgrades this plugin in place from a locally built XPI, the same way the
 	// Plugins window installs from a file; Zotero 7+ swaps it without a restart.
 	// Only this plugin's own ID is accepted, and never an older version.
@@ -940,6 +964,9 @@ function createBridge(version, addonID) {
 
 			case "attachments.rename":
 				return renameAttachments(input);
+
+			case "attachments.bookmark":
+				return bookmarkAttachments(input);
 
 			case "bridge.update":
 				return updateBridge(input);

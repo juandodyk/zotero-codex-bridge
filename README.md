@@ -27,7 +27,7 @@ headers and browser-origin requests.
 ./scripts/build.sh
 ```
 
-The XPI is written to `build/zotero-codex-bridge-0.3.0.xpi`. To install it,
+The XPI is written to `build/zotero-codex-bridge-0.4.1.xpi`. To install it,
 open Zotero and choose **Tools → Plugins → Tools for all plugins → Install
 Plugin From File…**.
 
@@ -103,6 +103,26 @@ same attachment JSON:
 python3 skill/scripts/zotero_bridge.py attach --key ABCD2345 \
   --attachments @attachments.json --json
 ```
+
+## PDF bookmarks
+
+With [Lossless OCR for Zotero 1.9.0 or newer](https://github.com/juandodyk/my-zotero-ocr/releases)
+enabled, preview or add embedded bookmarks in a batch. The command takes PDF
+attachment keys or parent keys. With no keys, it uses the current selection.
+
+```sh
+python3 skill/scripts/zotero_bridge.py bookmarks --key ABCD2345 --json
+python3 skill/scripts/zotero_bridge.py bookmarks --key ABCD2345 --key EFGH6789 --apply
+python3 skill/scripts/zotero_bridge.py bookmarks --key ABCD2345 --choices @choices.json --apply
+```
+
+The default is a read-only preview. For reviewed choices, use a single PDF
+and a JSON list such as `[{"id":1,"level":1},{"id":3,"level":2}]` drawn from
+its preview. `--apply` preserves the attachment key and any existing outline.
+
+With Lossless OCR 1.9.4 or newer, add `--refresh` to preview title changes to
+existing bookmarks. Add `--apply` after reviewing the changes. Refresh updates
+uniquely matched titles and keeps the existing outline and destinations.
 
 ## Publisher PDFs through Chrome
 

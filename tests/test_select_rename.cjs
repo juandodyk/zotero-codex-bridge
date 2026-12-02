@@ -40,7 +40,7 @@ function attachment(key, filename, { stored = true, snapshot = false, present = 
   return item;
 }
 
-function bridge({ items = {}, selected = [], pane = true } = {}) {
+function bridge({ items = {}, selected = [], pane = true, bookmarks } = {}) {
   let byID = Object.fromEntries(Object.values(items).map(item => [item.id, item]));
   let selections = [];
   let current = selected;
@@ -48,6 +48,7 @@ function bridge({ items = {}, selected = [], pane = true } = {}) {
     if (item.isAttachment()) item.parentItem = items.P;
   }
   let context = vm.createContext({ Zotero: {
+    LosslessOCRBookmarks: bookmarks,
     getActiveZoteroPane: () => pane && {
       getSelectedItems: () => current,
       getSelectedCollections: () => [],
@@ -151,4 +152,35 @@ test('rename rejects top-level attachments and notes before renaming anything', 
   let response = await bridge({ items }).call('attachments.rename', { items: [{ key: 'F' }, { key: 'N' }] });
   assert.match(response.error.message, /neither a regular item nor a child attachment/);
   assert.equal(pdf.renamedTo, null);
+});
+
+test('bookmark preview and apply delegate only resolved Zotero items', async () => {
+  const items = { A: regular('A'), B: regular('B') };
+  const runs = [];
+  const bookmarks = { async run(resolved, options) {
+    runs.push([resolved.map(item => item.key), options.apply, options.choices]);
+    return resolved.map(item => ({ key: item.key, status: 'preview' }));
+  } };
+  const { call } = bridge({ items, selected: [items.B], bookmarks });
+  assert.equal((await call('attachments.bookmark', {})).ok, true);
+  const choices = [{ id: 1, level: 1 }];
+  assert.equal((await call('attachments.bookmark', { items: [{ key: 'A' }], apply: true, choices })).ok, true);
+  assert.deepEqual(runs.map(run => JSON.parse(JSON.stringify(run))), [
+    [['B'], false, null], [['A'], true, choices]
+  ]);
+  assert.match((await call('attachments.bookmark', { apply: 'yes' })).error.message, /apply must be true or false/);
+  assert.match((await bridge().call('attachments.bookmark', {})).error.message, /Enable Lossless OCR/);
+});
+
+test('bookmark refresh is opt-in and checks extension support', async () => {
+  const item = regular('A');
+  const { call } = bridge({ items: { A: item }, bookmarks: {
+    supportsRefresh: true,
+    async run(resolved, options) { return [resolved[0].key, options.refresh, options.apply]; }
+  } });
+  assert.deepEqual((await call('attachments.bookmark', { items: [{ key: 'A' }], refresh: true })).result,
+    ['A', true, false]);
+  assert.match((await call('attachments.bookmark', { refresh: 'yes' })).error.message, /refresh must be true or false/);
+  const older = bridge({ bookmarks: { run() { throw new Error("Should not run"); } } });
+  assert.match((await older.call('attachments.bookmark', { refresh: true })).error.message, /1.9.4/);
 });

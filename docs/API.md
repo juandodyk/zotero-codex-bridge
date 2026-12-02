@@ -133,6 +133,36 @@ always switches to the library root. All items must be in one library. The
 result lists the keys `selected` and `notSelected`, and the `collections` now
 selected.
 
+## Generate PDF bookmarks
+
+`attachments.bookmark` requires the Lossless OCR extension (1.9.0 or later).
+It uses an array of attachment or parent references, or the current selection
+if `items` is omitted. Parent items expand to all eligible PDF attachments.
+
+```json
+{
+  "action": "attachments.bookmark",
+  "input": { "items": [{ "key": "ABCD2345" }], "apply": false }
+}
+```
+
+A preview gives candidate IDs, nesting levels, and one-based physical PDF
+pages. `apply: true` writes a verified outline into each existing attachment.
+The result includes a status for each PDF. An existing outline is kept, and
+an unresolved contents page returns `needs_review` without writing.
+For one PDF, `choices: [{ "id": 1, "level": 1 }]` applies a reviewed subset
+of the same preview’s candidates. An optional `title` corrects a bookmark
+label before writing. In previews, `titleReview` marks a title with OCR
+uncertainty and lists alternate readings when available. Candidate IDs
+without a destination are rejected. The CLI uses a longer timeout for batches
+that need OCR.
+
+With Lossless OCR 1.9.4 or newer, `refresh: true` previews title updates to
+existing bookmarks. Provide `apply: true` to write the proposed updates.
+The outline hierarchy, destinations, and unmatched bookmarks are preserved.
+The preview includes `changes` with the current and proposed titles and
+`candidates` for title changes or OCR review.
+
 ## Rename attachment files
 
 `attachments.rename` renames files from their parent's metadata, as Zotero's

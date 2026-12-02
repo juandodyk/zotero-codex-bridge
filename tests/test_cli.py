@@ -65,6 +65,32 @@ def run_cli(*args):
     return call
 
 
+class BookmarksCommandTests(unittest.TestCase):
+    def test_previews_multiple_keys_by_default(self):
+        call = run_cli("bookmarks", "--key", "AAAA1111", "--key", "BBBB2222", "--json")
+        call.assert_called_once_with(
+            "attachments.bookmark",
+            {"apply": False, "items": [{"key": "AAAA1111"}, {"key": "BBBB2222"}]},
+            timeout=zotero_bridge.BOOKMARK_TIMEOUT,
+        )
+
+    def test_refresh_previews_existing_titles_by_default(self):
+        call = run_cli("bookmarks", "--key", "AAAA1111", "--refresh", "--json")
+        call.assert_called_once_with(
+            "attachments.bookmark",
+            {"apply": False, "refresh": True, "items": [{"key": "AAAA1111"}]},
+            timeout=zotero_bridge.BOOKMARK_TIMEOUT,
+        )
+
+    def test_can_apply_reviewed_candidate_ids(self):
+        call = run_cli("bookmarks", "--key", "AAAA1111", "--apply", "--choices", '[{"id":3,"level":2}]')
+        call.assert_called_once_with(
+            "attachments.bookmark",
+            {"apply": True, "items": [{"key": "AAAA1111"}], "choices": [{"id": 3, "level": 2}]},
+            timeout=zotero_bridge.BOOKMARK_TIMEOUT,
+        )
+
+
 class ShowSearchRenameCommandTests(unittest.TestCase):
     def test_show_selects_given_keys(self):
         call = run_cli("show", "--key", "AAAA1111", "--key", "BBBB2222", "--in-library")
