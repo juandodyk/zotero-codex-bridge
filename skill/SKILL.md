@@ -27,7 +27,7 @@ zb collect --collection-key C --key K1 K2 ... [--remove]   # batch collection me
 zb text --key K1 K2 ... --out DIR   # pdftotext -layout each item's PDF to DIR/KEY.txt
 zb bookmarks --key K [--key K2] [--refresh] [--apply]  # preview or embed PDF outlines; requires Lossless OCR 1.9+
 zb update --key K --patch '{"fields":{"title":"..."}}'      # returns {key, changed}
-zb import-prepared --data @item.json --attachments @atts.json --collection-key K
+zb import-prepared --data @item.json --attachments @atts.json --collection-key K   # flat Zotero JSON: {"itemType","title","creators",...}
 zb attach --key K --attachments '[{"path":"/abs/x.pdf"}]'
 zb rename-attachments --key K --dry-run
 zb trash --key K --yes / zb restore --key K / zb show --key K

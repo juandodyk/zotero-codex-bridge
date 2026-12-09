@@ -447,8 +447,12 @@ def main() -> int:
         attachments = read_json(args.attachments, "--attachments")
         if not isinstance(attachments, list):
             raise BridgeError("--attachments must be a JSON array")
+        data = read_json(args.data, "--data")
+        if isinstance(data, dict) and isinstance(data.get("fields"), dict):
+            # Accept the update-patch shape {"itemType", "fields": {...}} too.
+            data = {**{k: v for k, v in data.items() if k != "fields"}, **data["fields"]}
         result = call("item.importPrepared", {
-            "data": read_json(args.data, "--data"),
+            "data": data,
             "attachments": attachments,
             "collections": [{"key": key} for key in args.collection_key],
             "libraryID": args.library_id,

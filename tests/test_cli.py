@@ -163,6 +163,25 @@ class ImportPreparedCommandTests(unittest.TestCase):
         rendered = json.loads(output.call_args.args[0])
         self.assertEqual(rendered["item"]["key"], "ITEMKEY")
 
+    def test_flattens_update_patch_shape(self):
+        argv = [
+            str(CLI_PATH),
+            "import-prepared",
+            "--data",
+            '{"itemType":"report","fields":{"title":"A paper","date":"2026"}}',
+            "--attachments",
+            "[]",
+        ]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(zotero_bridge, "call", return_value={}) as call,
+            mock.patch("builtins.print"),
+        ):
+            self.assertEqual(zotero_bridge.main(), 0)
+
+        sent = call.call_args.args[1]["data"]
+        self.assertEqual(sent, {"itemType": "report", "title": "A paper", "date": "2026"})
+
     def test_rejects_non_array_attachments(self):
         argv = [
             str(CLI_PATH),
