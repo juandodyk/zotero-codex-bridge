@@ -90,7 +90,7 @@ class PublisherRules:
             # the click flow instead (references/pdf-downloads.md).
             pages = [u.split("/pdfft")[0] for u in elsevier_urls(job.doi)]
             raise PDFError("script-resistant: ScienceDirect blocks script-driven tabs. Use the click flow "
-                           "(Chrome extension clicks View PDF, then zotero_tab_pdf.py). Article page: "
+                           "(browse clicks View PDF, then zotero_tab_pdf.py). Article page: "
                            + (pages[0] if pages else "https://doi.org/" + job.doi))
         return list(dict.fromkeys(urls))
 
