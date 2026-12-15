@@ -31,8 +31,8 @@ The XPI is written to `build/zotero-codex-bridge-0.4.1.xpi`. To install it,
 open Zotero and choose **Tools → Plugins → Tools for all plugins → Install
 Plugin From File…**.
 
-Once a version with `bridge.update` (0.2.3 or later) is installed, later
-versions install into the running Zotero without a restart:
+After the first install, new versions install into the running Zotero without
+a restart:
 
 ```bash
 ./scripts/deploy.sh          # build, then upgrade Zotero in place

@@ -6,7 +6,7 @@ or `KEY FAILED: reason`. Before attaching, it checks the PDF against the item:
 title words, or authors with the year or first page for garbled scans. Scans
 with no text pass with a note; mention those to the user.
 
-## Default: one call per paper (worked Nov 2026 for Oxford, AEA, JSTOR, Wiley, Annual Reviews, Chicago)
+## Default: one call per paper (works for Oxford, AEA, JSTOR, Wiley, Annual Reviews, Chicago)
 
 ```bash
 ztab --key K --open https://doi.org/<DOI> --proxy --attach
@@ -28,7 +28,7 @@ reports where the tab landed:
   `ztab --key K --open "https://www.jstor.org/stable/pdf/<ID>.pdf?acceptTC=1" --proxy --attach`.
   The ID is the suffix of a `10.2307/` DOI. Otherwise search
   `www-jstor-org.libproxy.washu.edu/action/doBasicSearch?Query="<title>"` with
-  the Chrome extension: match `/stable/<ID>` in any `[href]`, not just `<a>`.
+  browse: match `/stable/<ID>` in any `[href]`, not just `<a>`.
   JSTOR terms: the user accepts once.
 - **Sign-in page** (the tab is left open): ask the user to finish WashU SSO and
   Duo, then rerun. Never enter credentials.
@@ -48,7 +48,7 @@ saves a PDF that is already open; duplicates of one URL are fine.
 
 Output groups ids by status:
 `{"ok":..,"attached":[..],"failed":{id:error},"not_run":[..]}`. `--full` gives
-the old per-job list. Run it in the background. Reruns resume from the journal
+one result per job. Run it in the background. Reruns resume from the journal
 `~/.cache/zotero-codex-bridge/pdfs/report.json`; never delete it. Useful flags:
 `--only ID..`, `--add`, `--timeout S`.
 
@@ -62,7 +62,7 @@ else:
 DOI-prefix rules live in `scripts/zotero_pdf/publishers.json`. Templates take
 `{doi}`, `{suffix}` and `{suffix_nodots}`.
 
-## Click flow (ScienceDirect), with the Claude in Chrome extension
+## Click flow (ScienceDirect), with browse
 
 1. Open `https://www-sciencedirect-com.libproxy.washu.edu/science/article/pii/<PII>/pdfft`.
    The PII is the DOI suffix without punctuation for old DOIs
@@ -70,7 +70,7 @@ DOI-prefix rules live in `scripts/zotero_pdf/publishers.json`. Templates take
    DOIs, it is Crossref `message.alternative-id`.
 2. On a verification page, stop (see above). Pace the papers: a check appeared
    after about 10 PDFs in a few minutes.
-3. Save the PDF from the PDF tab (`javascript_tool`). Nothing leaves the page.
+3. Save the PDF from the PDF tab (browse `execute`, in `page.evaluate`). Nothing leaves the page.
    ```js
    const b=await (await fetch(location.href)).blob();
    const h=String.fromCharCode(...new Uint8Array(await b.slice(0,5).arrayBuffer()));
@@ -96,3 +96,8 @@ page's "Download PDF" link, fetched in the page. Any PDF already on disk:
   user. Do not split the batch to get around it.
 - Check open tabs (`ztab --tabs`) before calling a paper unavailable. A failed
   run can leave the PDF open in a tab.
+- Tabs are opened and navigated through the browse extension (`~/.local/bin/browse`,
+  tab group `zotero-pdf`), so Chrome stays in the background; AppleScript only
+  reads, saves and closes them. AppleScript's `make new tab` and `set URL`, and
+  `open -g`, all bring Chrome to the front: they are only the fallback when browse
+  is not connected. Only a sign-in brings Chrome forward on purpose.

@@ -2,7 +2,7 @@
 """Attach a PDF that is already open in a Chrome tab to a Zotero item.
 
 For publishers that refuse script-driven tabs (ScienceDirect): the agent opens
-the article page with the Claude in Chrome extension and clicks its own
+the article page with the browse extension and clicks its own
 "View PDF" button. If the PDF loads, this script saves that tab's document via
 Chrome's AppleScript `save`, checks that the bytes are a PDF, and attaches it.
 It never navigates, reads cookies, or touches tabs other than the match.

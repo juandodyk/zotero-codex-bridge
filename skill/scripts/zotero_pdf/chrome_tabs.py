@@ -1,7 +1,30 @@
-"""Own a Chrome tab through its scripting API; no injected JavaScript/settings."""
+"""Own a Chrome tab through its scripting API; no injected JavaScript/settings.
+
+Chrome comes to the front whenever AppleScript makes a tab or sets a tab's URL.
+So tabs are opened and navigated through the browse extension
+(~/.local/bin/browse), which works in background tabs, and AppleScript only
+reads, saves and closes them (tested Dec 2026: none of those steal focus).
+Browse tab ids are Chrome's own tab ids. Without browse, AppleScript does it all.
+"""
+import json
 import subprocess
+from pathlib import Path
 
 from .model import PDFError
+
+BROWSE = Path.home() / ".local" / "bin" / "browse"
+
+
+def _browse(*args, timeout=20):
+    """Run a browse CLI command; (ok, output). Never raises."""
+    if not BROWSE.exists():
+        return False, "browse is not installed"
+    try:
+        result = subprocess.run([str(BROWSE), *map(str, args)], text=True, capture_output=True,
+                                timeout=timeout)
+    except (subprocess.SubprocessError, OSError) as error:
+        return False, str(error)
+    return result.returncode == 0, (result.stdout + result.stderr).strip()
 
 
 # URLs and IDs are passed as argv, never interpolated into AppleScript source.
@@ -87,7 +110,19 @@ class ChromeTab:
             raise PDFError("Cannot observe the downloader's Chrome tab through Apple Events") from error
 
     def create(self):
-        self.id = self._call("create")
+        # Background tab through browse (keepOpen: browse must not close it as idle
+        # while a sign-in or a slow download is pending).
+        ok, out = _browse("tabs", "new", "--json",
+                          json.dumps({"url": "about:blank", "keepOpen": True, "group": "zotero-pdf"}))
+        if ok:
+            try:
+                self.id = str(json.loads(out)["tab"])
+                self.status()   # the same id must work through AppleScript
+                return self
+            except (ValueError, KeyError, PDFError):
+                if self.id and self.id.isdigit():
+                    _browse("tabs", "close", "--tab", self.id)
+        self.id = self._call("create")   # fallback: brings Chrome to the front
         if not self.id.isdigit():
             raise PDFError("Chrome did not return a valid tab identifier")
         return self
@@ -97,6 +132,17 @@ class ChromeTab:
         return url, loading == "true"
 
     def navigate(self, url):
+        ok, out = _browse("navigate", url, "--tab", self.id, "--waitUntil", "commit", "--timeout", "15000")
+        # A download, or a page that cancels its own load, ends as ERR_ABORTED: the
+        # navigation did happen, so don't send it again through AppleScript.
+        if ok or "ERR_ABORTED" in out:
+            return
+        # Browse is not running, has no browser, or doesn't own this tab (e.g. a tab
+        # id from an earlier run's journal): AppleScript, which brings Chrome forward.
+        # Only when the tab hasn't started loading the URL, so it isn't requested twice.
+        current, loading = self.status()
+        if current.split("#")[0] == url.split("#")[0] or (loading and current not in ("about:blank", "")):
+            return
         self._call("navigate", self.id, url)
 
     def foreground(self):

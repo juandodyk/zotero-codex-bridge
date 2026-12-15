@@ -180,8 +180,12 @@ redirect, it:
    tab/session. A download automatically resumed by the proxy is accepted
    directly, without issuing a duplicate request.
 
-It reads only its own tab's URL/loading state through Chrome's scripting API;
-it does not inject JavaScript into normal Chrome or read login form values.
+It opens and navigates its own tab through the browse extension
+(`~/.local/bin/browse`, tab group `zotero-pdf`), so Chrome stays in the
+background; without browse it falls back to Chrome's scripting API, which brings
+Chrome forward. It reads only its own tab's URL/loading state through Chrome's
+scripting API; it does not inject JavaScript into normal Chrome or read login
+form values.
 Only tabs created by the helper are eligible for cleanup. A tab repurposed by
 the user is retained. If scripting access is unavailable, the helper opens the
 link normally, makes a single conditional sign-in prompt, and waits for the
@@ -330,7 +334,7 @@ entrypoint is `skill/scripts/zotero_official_pdfs.py`.
 | `publishers.py` | Rule loading/overrides, reader normalization, article-specific HTML extraction. |
 | `browser.py` | Existing Chrome/download-history correlation and optional Playwright backend. |
 | `proxy.py` | Host rewriting, proxy routing, credential-free session checkpoints, login-wait state machine. |
-| `chrome_tabs.py` | Chrome's native tab-ID API for login handoff; no injected JavaScript. |
+| `chrome_tabs.py` | Own Chrome tabs: opened/navigated through browse, read/saved/closed through AppleScript; no injected JavaScript. |
 | `state.py` | File checks, checksums, atomic journal, process locks. |
 | `workflow.py` | Bridge adapter, imports, reconciliation, replacement cleanup. |
 | `cli.py` | Arguments, preflight/batch behavior, output and exit codes. |
