@@ -54,7 +54,7 @@ def process_lock(path):
 
 
 def pdf_digest(path, max_bytes=100 * 1024 * 1024):
-    """Check file completion/type only. No publication/version/content matching."""
+    """Check that the file is a complete PDF; returns its SHA-256."""
     path = Path(path)
     if path.is_symlink() or not path.is_file():
         raise PDFError(f"PDF is missing or is a symlink: {path.name}")
@@ -72,28 +72,29 @@ def pdf_digest(path, max_bytes=100 * 1024 * 1024):
     return digest
 
 
-class Journal:
-    def __init__(self, directory):
-        self.directory = Path(directory).expanduser().resolve()
-        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.path = self.directory / "report.json"
-        self.data = read_json(self.path) if self.path.exists() else {"version": 1, "jobs": {}}
+class ImportLog:
+    """Imports sent to Zotero and not yet confirmed, by item. Entries go away once confirmed.
+
+    An entry left behind means a run stopped between sending an import and seeing it in
+    Zotero; the next run counts the item's new PDFs before sending anything again."""
+    def __init__(self, path):
+        self.path = Path(path)
+        self.data = read_json(self.path) if self.path.exists() else {"version": 1, "items": {}}
         if (not isinstance(self.data, dict) or self.data.get("version") != 1
-                or not isinstance(self.data.get("jobs"), dict)):
-            raise PDFError("Unsupported report format; use a separate --output directory")
+                or not isinstance(self.data.get("items"), dict)):
+            raise PDFError(f"Unsupported import log; inspect {self.path}")
 
-    def save(self):
+    def get(self, name):
+        return self.data["items"].get(name)
+
+    def set(self, name, value):
+        self.data["items"][name] = value
+        self._save()
+
+    def clear(self, name):
+        if self.data["items"].pop(name, None) is not None:
+            self._save()
+
+    def _save(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         atomic_json(self.path, self.data)
-
-    def entry(self, job):
-        entry = self.data["jobs"].get(job.id, {})
-        if not isinstance(entry, dict):
-            raise PDFError(f"Invalid report entry: {job.id}")
-        if entry and entry.get("fingerprint") != job.fingerprint:
-            if entry.get("phase") in {"attaching", "uncertain"}:
-                raise PDFError(f"{job.id}: resolve its interrupted import before changing the manifest")
-            entry = {}
-        if not entry:
-            entry = {"fingerprint": job.fingerprint, "ref": job.ref, "phase": "pending"}
-            self.data["jobs"][job.id] = entry
-        return entry

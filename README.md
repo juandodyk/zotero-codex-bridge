@@ -7,8 +7,8 @@ Zotero Desktop without UI automation. The repository contains:
 - a Python CLI for stable, scriptable bridge operations;
 - a `zotero-direct` agent skill that teaches agents to prefer the bridge over UI automation;
 - build and skill-install scripts.
-- a resumable publisher-PDF downloader that uses Chrome's institutional access
-  and attaches files through the bridge.
+- a publisher-PDF saver that uses Chrome's institutional access and attaches
+  files through the bridge.
 
 ## Security model
 
@@ -127,52 +127,33 @@ uniquely matched titles and keeps the existing outline and destinations.
 ## Publisher PDFs through Chrome
 
 ```bash
-# Inspect the plan without opening Chrome, calling Zotero, or writing files.
-python3 skill/scripts/zotero_official_pdfs.py --manifest papers.json --dry-run
+# Fetch and attach PDFs for several items, through WashU library access.
+python3 skill/scripts/zotero_tab_pdf.py --key ABCD2345 EFGH6789 --attach
 
-# One paper, no manifest file.
-python3 skill/scripts/zotero_official_pdfs.py --key ABCD2345 --doi 10.1111/ajps.12358 --attach
-
-# Download through existing Chrome and attach to the specified Zotero records.
-python3 skill/scripts/zotero_official_pdfs.py --manifest papers.json --attach
-
-# Off campus: use WashU EZproxy and wait for your sign-in if needed.
-python3 skill/scripts/zotero_official_pdfs.py --manifest papers.json --attach --proxy washu
+# Download only, to a folder.
+python3 skill/scripts/zotero_tab_pdf.py --key ABCD2345 --out ~/Desktop/pdfs
 ```
 
-On macOS this needs only Python 3.11+ and Chrome. It opens direct publisher
-links in the background, correlates the requested URL with Chrome's download
-record, and never chooses an arbitrary recent PDF. Existing PDFs are skipped
-unless additions or explicitly listed replacements are requested. The default
-cache is `~/.cache/zotero-codex-bridge/pdfs`; reruns resume from an atomic
-journal. Cookies and institutional credentials stay in Chrome.
+It needs macOS, Chrome with the browse extension connected
+(`~/.local/bin/browse`), and `pdftotext`. For each item it
+reads the DOI from Zotero and skips the item if it already has a PDF. It opens
+the publisher's known PDF address (`skill/scripts/zotero_pdf/publishers.json`) or
+the DOI's page through the WashU proxy in a background tab, follows the page's
+own PDF link, and saves the PDF from the tab or from Chrome's download. It checks
+the PDF against the item, then attaches it. Up to three tabs run at once, one
+per publisher. On a WashU sign-in page it brings that tab forward and waits for
+you. Cookies and credentials stay in Chrome.
 
-The default `--proxy auto` tries direct access first and then WashU EZproxy if
-needed. `--proxy washu` avoids that initial direct attempt off campus;
-`--proxy off` disables automatic proxy routing. Hostnames use the same escaping
-as the WashU proxy extension (`-` → `--`, then `.` → `-`), without double proxying.
-If sign-in is needed, the helper brings its login tab forward, waits up to ten
-minutes for you to complete SSO/Duo, then resumes the PDF in the same session.
-Login checkpoints contain request hashes/tab IDs, never credentials or cookies.
+Imports are recorded in `~/.cache/zotero-codex-bridge/imports.json` before they are
+sent, so a run interrupted mid-import never imports the same PDF twice. PDFs
+waiting to be attached are kept in `~/.cache/zotero-codex-bridge/pending/`.
 
-There are data-driven endpoint rules for Wiley, Taylor & Francis, Chicago,
-Springer/Palgrave, Nature, SAGE, and ACM, plus explicit URLs for other publishers.
-Other DOI families can use public citation metadata discovery (including
-Cambridge), or optional Playwright for session-based landing-page discovery.
-Both use metadata and article-specific links. Endpoint rules
-do not guarantee subscription access or bypass publisher access challenges.
-
-See [PDF download documentation](docs/pdf-downloads.md) for the
-manifest schema, installation, recovery, limitations, and extension points.
-An [example manifest](examples/publisher-pdfs.json) uses placeholder Zotero keys;
-replace them before attaching. `install-skill.sh` installs the downloader,
-modules, rules, and references for both agents. No extension upgrade is needed.
-
-For publishers that only work in a real tab (and ScienceDirect's click flow),
-`skill/scripts/zotero_tab_pdf.py` opens one paper in a background Chrome tab,
-follows the page's own PDF link, checks the PDF against the item's title, and
-attaches it; it can also attach a PDF that is already open in a tab or on disk.
-See `skill/references/pdf-downloads.md`.
+Modules in `skill/scripts/zotero_pdf/`: `saver.py` (the run: Zotero, tabs, imports),
+`chrome_tabs.py` (tabs through browse and AppleScript, and the page reader `PROBE`),
+`publishers.py` and `publishers.json` (where to look), `downloads.py` (Chrome's
+download record, read-only), `identity.py` (PDF-to-item check), `proxy.py`,
+`state.py`, `model.py`. The agent playbook, including ScienceDirect's manual
+flow, is `skill/references/pdf-downloads.md`.
 
 ## Checks
 
@@ -182,6 +163,4 @@ node --test tests/*.cjs
 for script in scripts/*.sh; do bash -n "$script" || exit; done
 ```
 
-Python downloader tests are offline and do not open Chrome or modify Zotero.
-They exercise real SQLite download fixtures, interrupted-import checkpoints,
-replacement recovery, cache integrity, publisher extraction, and CLI behavior.
+The tests are offline: they do not open Chrome or touch Zotero.

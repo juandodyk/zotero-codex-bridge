@@ -1,70 +1,97 @@
-"""Own a Chrome tab through its scripting API; no injected JavaScript/settings.
+"""Chrome tabs for the PDF saver. No cookies or credentials are read.
 
-Chrome comes to the front whenever AppleScript makes a tab or sets a tab's URL.
-So tabs are opened and navigated through the browse extension
-(~/.local/bin/browse), which works in background tabs, and AppleScript only
-reads, saves and closes them (tested Dec 2026: none of those steal focus).
-Browse tab ids are Chrome's own tab ids. Without browse, AppleScript does it all.
+The saver's own tabs are opened, navigated and read through the browse extension
+(~/.local/bin/browse): it works in background tabs and waits for page loads, so
+Chrome never comes to the front. AppleScript saves a tab's document to disk (the
+raw PDF when Chrome shows one), brings a sign-in tab forward on purpose, and finds
+tabs the user opened. Browse tab ids are Chrome's own tab ids, so both address the
+same tab.
 """
 import json
-import subprocess
 from pathlib import Path
+import subprocess
+import time
 
 from .model import PDFError
 
 BROWSE = Path.home() / ".local" / "bin" / "browse"
+GROUP = "zotero-pdf"
 
 
-def _browse(*args, timeout=20):
-    """Run a browse CLI command; (ok, output). Never raises."""
+class BrowseError(PDFError):
+    pass
+
+
+def browse(*args, timeout=60):
     if not BROWSE.exists():
-        return False, "browse is not installed"
+        raise BrowseError("browse is not installed (~/.local/bin/browse); run `browse install`")
     try:
-        result = subprocess.run([str(BROWSE), *map(str, args)], text=True, capture_output=True,
-                                timeout=timeout)
-    except (subprocess.SubprocessError, OSError) as error:
-        return False, str(error)
-    return result.returncode == 0, (result.stdout + result.stderr).strip()
+        result = subprocess.run([str(BROWSE), *map(str, args)], text=True, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise BrowseError(f"browse {args[0]} did not answer in {timeout:g}s") from error
+    except OSError as error:
+        raise BrowseError(f"browse failed: {error}") from error
+    if result.returncode:
+        raise BrowseError((result.stderr or result.stdout).strip()[:400] or f"browse {args[0]} failed")
+    return result.stdout.strip()
+
+
+# What the saver needs from a page, read in browse's isolated world (the page can't see it).
+# Links are the publisher's own PDF links, best first:
+#  1. citation_pdf_url (and wkhealth_pdf_url) metadata;
+#  2. Ingenta (Annual Reviews and others): a download form whose action is the PDF;
+#  3. Wiley: the epdf viewer page wraps /doi/pdfdirect/<doi>;
+#  4. Atypon without metadata (University of Chicago Press): /doi/pdf/<doi> links, first
+#     without ?download=true (Chrome then shows the PDF), then as given (some journals
+#     only serve the file as a download).
+# 3 and 4 must name this item's DOI, so related-article links are never followed.
+PROBE = r"""(_, doi) => {
+  const out = {ct: document.contentType, url: location.href, title: document.title,
+               ready: document.readyState, links: []};
+  if (out.ct === 'application/pdf') return out;
+  const d = (doi || '').toLowerCase();
+  const ours = u => { try { return !d || decodeURIComponent(u).toLowerCase().includes(d) } catch { return false } };
+  const add = u => {
+    if (!u) return;
+    try { u = new URL(u, location.href).href } catch { return }
+    if (u.startsWith('https://') && !out.links.includes(u)) out.links.push(u);
+  };
+  for (const name of ['citation_pdf_url', 'wkhealth_pdf_url'])
+    add(document.querySelector(`meta[name="${name}"]`)?.content);
+  for (const form of document.querySelectorAll('form[action*="mimeType=pdf"]')) add(form.getAttribute('action'));
+  for (const m of document.documentElement.outerHTML.matchAll(/["'](\/doi\/pdfdirect\/10\.[^"'?#\s]+)/g))
+    if (ours(m[1])) add(m[1]);
+  for (const a of document.querySelectorAll('a[href*="/doi/pdf/10."]')) {
+    const href = a.getAttribute('href').split('#')[0];
+    if (ours(href)) { add(href.split('?')[0]); add(href); }
+  }
+  const text = document.body?.innerText || '';
+  out.text = text.slice(0, 1500);
+  // The publisher offers to sell the article: no subscription access through this route.
+  out.paywall = /get (full )?access to this article|purchase (this )?(article|pdf)|buy (this )?article|rent this article|purchase options/i.test(text);
+  return out;
+}"""
 
 
 # URLs and IDs are passed as argv, never interpolated into AppleScript source.
 SCRIPT = '''on run argv
   set operation to item 1 of argv
   tell application "Google Chrome"
-    if operation is "create" then
-      set normalWindows to every window whose mode is "normal"
-      if (count of normalWindows) is 0 then
-        set w to make new window with properties {mode:"normal"}
-        set t to active tab of w
-      else
-        set w to item 1 of normalWindows
-        set previousIndex to active tab index of w
-        set t to make new tab at end of tabs of w with properties {URL:"about:blank"}
-        set active tab index of w to previousIndex
-      end if
-      return (id of t as text)
-    end if
-    if operation is "urls" then
-      -- URLs of tabs whose URL starts with the given prefix only.
+    if operation is "urls" or operation is "find" then
+      -- Only tabs whose URL starts with the prefix; other tabs' URLs never leave Chrome.
       set found to {}
       repeat with w in windows
         repeat with t in tabs of w
-          if (URL of t) starts with (item 2 of argv) then set end of found to (URL of t)
+          if (URL of t) starts with (item 2 of argv) then
+            if operation is "urls" then
+              set end of found to (URL of t)
+            else
+              set end of found to (id of t as text)
+            end if
+          end if
         end repeat
       end repeat
       set AppleScript's text item delimiters to linefeed
-      return found as text
-    end if
-    if operation is "find" then
-      -- Return only the IDs of tabs whose URL starts with the given prefix;
-      -- other tabs' URLs never leave Chrome.
-      set found to {}
-      repeat with w in windows
-        repeat with t in tabs of w
-          if (URL of t) starts with (item 2 of argv) then set end of found to (id of t as text)
-        end repeat
-      end repeat
-      set AppleScript's text item delimiters to ","
       return found as text
     end if
     set targetID to item 2 of argv
@@ -74,8 +101,6 @@ SCRIPT = '''on run argv
         if (id of t as text) is targetID then
           if operation is "status" then
             return (URL of t) & linefeed & (loading of t as text)
-          else if operation is "navigate" then
-            set URL of t to item 3 of argv
           else if operation is "foreground" then
             set active tab index of w to n
             set index of w to 1
@@ -91,77 +116,108 @@ SCRIPT = '''on run argv
         end if
       end repeat
     end repeat
-    error "Downloader tab is closed" number -5000
+    error "The tab is closed" number -5000
   end tell
 end run
 '''
 
 
+def _applescript(operation, *args):
+    try:
+        result = subprocess.run(["osascript", "-", operation, *map(str, args)], input=SCRIPT,
+                                text=True, capture_output=True, timeout=15, check=True)
+        return result.stdout.strip()
+    except subprocess.CalledProcessError as error:
+        if "closed" in (error.stderr or ""):
+            raise PDFError("The tab was closed") from error
+        raise PDFError("Chrome did not answer through Apple Events") from error
+    except (subprocess.SubprocessError, OSError) as error:
+        raise PDFError("Chrome did not answer through Apple Events") from error
+
+
 class ChromeTab:
-    def __init__(self, identity=None):
-        self.id = str(identity) if identity is not None else None
+    def __init__(self, identity):
+        self.id = str(identity)
 
-    def _call(self, operation, *args):
+    @classmethod
+    def open(cls):
+        """A new background tab owned by the saver (kept open until closed: a sign-in can take minutes)."""
+        out = browse("tabs", "new", "--json", json.dumps({"url": "about:blank", "keepOpen": True, "group": GROUP}))
         try:
-            result = subprocess.run(["osascript", "-", operation, *map(str, args)], input=SCRIPT,
-                                    text=True, capture_output=True, timeout=10, check=True)
-            return result.stdout.strip()
-        except (subprocess.SubprocessError, OSError) as error:
-            raise PDFError("Cannot observe the downloader's Chrome tab through Apple Events") from error
+            return cls(json.loads(out)["tab"])
+        except (ValueError, KeyError) as error:
+            raise BrowseError("browse did not return a tab; check `browse status`") from error
 
-    def create(self):
-        # Background tab through browse (keepOpen: browse must not close it as idle
-        # while a sign-in or a slow download is pending).
-        ok, out = _browse("tabs", "new", "--json",
-                          json.dumps({"url": "about:blank", "keepOpen": True, "group": "zotero-pdf"}))
-        if ok:
-            try:
-                self.id = str(json.loads(out)["tab"])
-                self.status()   # the same id must work through AppleScript
-                return self
-            except (ValueError, KeyError, PDFError):
-                if self.id and self.id.isdigit():
-                    _browse("tabs", "close", "--tab", self.id)
-        self.id = self._call("create")   # fallback: brings Chrome to the front
-        if not self.id.isdigit():
-            raise PDFError("Chrome did not return a valid tab identifier")
-        return self
+    def goto(self, url, timeout):
+        """Navigate and wait for the page's load event. Returns browse's result: url, title,
+        status, and challenge when browse saw a bot check. A navigation that turns into a
+        download ends as ERR_ABORTED: {"aborted": True}."""
+        try:
+            out = browse("navigate", url, "--tab", self.id, "--waitUntil", "load",
+                         "--timeout", int(timeout * 1000), timeout=timeout + 20)
+        except BrowseError as error:
+            if "ERR_ABORTED" in str(error):
+                return {"aborted": True}
+            raise
+        try:
+            return json.loads(out)
+        except ValueError:
+            return {}
+
+    def probe(self, doi=""):
+        """The page's content type, URL, title, start of its text, and its own PDF links."""
+        out = browse("eval", self.id, PROBE, "--arg", json.dumps(doi), "--timeout", 15000, timeout=30)
+        try:
+            return json.loads(out)
+        except ValueError as error:
+            raise BrowseError("Could not read the page") from error
+
+    def url(self):
+        try:
+            return json.loads(browse("eval", self.id, "location.href", "--timeout", 5000, timeout=15))
+        except (BrowseError, ValueError):
+            return ""   # mid-navigation; ask again
 
     def status(self):
-        url, _, loading = self._call("status", self.id).rpartition("\n")
+        url, _, loading = _applescript("status", self.id).rpartition("\n")
         return url, loading == "true"
 
-    def navigate(self, url):
-        ok, out = _browse("navigate", url, "--tab", self.id, "--waitUntil", "commit", "--timeout", "15000")
-        # A download, or a page that cancels its own load, ends as ERR_ABORTED: the
-        # navigation did happen, so don't send it again through AppleScript.
-        if ok or "ERR_ABORTED" in out:
-            return
-        # Browse is not running, has no browser, or doesn't own this tab (e.g. a tab
-        # id from an earlier run's journal): AppleScript, which brings Chrome forward.
-        # Only when the tab hasn't started loading the URL, so it isn't requested twice.
-        current, loading = self.status()
-        if current.split("#")[0] == url.split("#")[0] or (loading and current not in ("about:blank", "")):
-            return
-        self._call("navigate", self.id, url)
+    def save_pdf(self, path):
+        """Save the tab's document; returns the file if it is a PDF, else None."""
+        path = Path(path)
+        for old in path.parent.glob(path.name + "*"):
+            old.unlink(missing_ok=True)
+        _applescript("save", self.id, path)
+        saved = []
+        for _ in range(120):   # Chrome writes asynchronously
+            saved = [p for p in path.parent.glob(path.name + "*") if p.is_file()]
+            if saved and not any(p.name.endswith(".crdownload") for p in saved):
+                break
+            time.sleep(0.1)
+        found = None
+        for candidate in saved:
+            with open(candidate, "rb") as handle:
+                if found is None and handle.read(5) == b"%PDF-":
+                    found = candidate
+                    continue
+            candidate.unlink(missing_ok=True)
+        return found
 
     def foreground(self):
-        self._call("foreground", self.id)
+        _applescript("foreground", self.id)
 
     def close(self):
-        self._call("close", self.id)
+        try:
+            browse("tabs", "close", "--tab", self.id, timeout=15)
+        except BrowseError:
+            _applescript("close", self.id)
 
     @classmethod
     def find(cls, prefix):
         """Tabs whose URL starts with prefix (IDs only)."""
-        ids = cls()._call("find", prefix)
-        return [cls(i) for i in ids.split(",") if i.strip().isdigit()]
+        return [cls(i) for i in _applescript("find", prefix).splitlines() if i.strip().isdigit()]
 
-    @classmethod
-    def urls(cls, prefix):
+    @staticmethod
+    def urls(prefix):
         """URLs of tabs whose URL starts with prefix (nothing else leaves Chrome)."""
-        return [u for u in cls()._call("urls", prefix).splitlines() if u.strip()]
-
-    def save(self, path):
-        """Save the tab's current document (the raw PDF when Chrome shows it inline)."""
-        self._call("save", self.id, path)
+        return [u for u in _applescript("urls", prefix).splitlines() if u.strip()]

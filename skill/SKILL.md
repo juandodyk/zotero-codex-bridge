@@ -65,10 +65,12 @@ Add `--apply` when the user authorizes them.
 2. Pick the narrowest collection (`collections --match`); respect the user's hierarchy.
 3. Metadata from Crossref (`curl -s https://api.crossref.org/works/<DOI>`) or
    the publisher; right item type, accents and IDs as published.
-4. PDF: open access → publisher/repository URL. Paywalled → create the record
-   with `import-prepared` (no attachments), then
-   `python3 ~/.codex/skills/zotero-direct/scripts/zotero_tab_pdf.py --key K --open https://doi.org/<DOI> --proxy --attach`
-   (one call; failures and ScienceDirect: [references/pdf-downloads.md](references/pdf-downloads.md)).
+4. PDF: open access → publisher/repository URL. Paywalled → create the records
+   with `import-prepared` (no attachments), then fetch all their PDFs in one call:
+   `python3 ~/.codex/skills/zotero-direct/scripts/zotero_tab_pdf.py --key K1 K2 ... --attach`
+   (each item's DOI, through WashU's proxy in background Chrome tabs; items that
+   already have a PDF are skipped. Failures and ScienceDirect:
+   [references/pdf-downloads.md](references/pdf-downloads.md)).
    On disk: `--from-downloads` (`~/Downloads/<KEY>.pdf`, several keys) or
    `--file PATH`. Don't swap in a manuscript if the user wants the published
    version. Never extract or send cookies/credentials.

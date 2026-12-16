@@ -1,66 +1,65 @@
 # Publisher PDF downloads
 
 `ztab` = `python3 ~/.codex/skills/zotero-direct/scripts/zotero_tab_pdf.py`.
-It prints one line per key, `KEY ok 0.6MB [via URL] attached ATT (title words found: 1.00)`
-or `KEY FAILED: reason`. Before attaching, it checks the PDF against the item:
-title words, or authors with the year or first page for garbled scans. Scans
-with no text pass with a note; mention those to the user.
 
-## Default: one call per paper (works for Oxford, AEA, JSTOR, Wiley, Annual Reviews, Chicago)
+## Default: all papers in one call
 
 ```bash
-ztab --key K --open https://doi.org/<DOI> --proxy --attach
+ztab --key K1 K2 K3 --attach
 ```
 
-It opens a background tab in the user's Chrome through the WashU EZproxy and
-waits for redirects. On an article page it follows the page's
-`citation_pdf_url`. It also knows three other layouts: a PDF download form
-(Annual Reviews and other Ingenta sites), a viewer page that wraps
-`/doi/pdfdirect/<DOI>` (Wiley), and a plain `/doi/pdf/<DOI>` link (University
-of Chicago Press). It follows at most two links. It saves the PDF and closes
-the tab. Run one call at a time: overlapping calls fail. If it fails, it
-reports where the tab landed:
-- **`/abs/` or an article page** (often "after following" the PDF link): WashU
-  lacks that volume, or the page uses a PDF link the script does not know.
-  Check the saved page for its PDF link before concluding (a page that names
-  the institution has access; add the pattern to `pdf_links` in the script).
-  If access is missing, try JSTOR, if the journal is there:
-  `ztab --key K --open "https://www.jstor.org/stable/pdf/<ID>.pdf?acceptTC=1" --proxy --attach`.
-  The ID is the suffix of a `10.2307/` DOI. Otherwise search
+For each item it reads the DOI from Zotero, skips the item if it already has a
+PDF (`--add` to add another), and opens a background tab in the user's Chrome
+through the WashU proxy. It tries the publisher's known PDF address
+(`scripts/zotero_pdf/publishers.json`: Wiley, T&F, Chicago, Springer, Nature,
+SAGE, ACM, NBER, PNAS, De Gruyter, JSTOR), then the DOI's article page, following
+the page's own PDF link (citation metadata, Ingenta download forms, Wiley's
+viewer, Atypon `/doi/pdf/` links) and catching PDFs that Chrome downloads
+instead of showing. It checks each PDF against its item (DOI, title words, or
+authors with year or page) before attaching. Up to three tabs run at once, one per
+publisher (`--parallel N`). Chrome stays in the background except for a sign-in.
+
+It prints one line per key:
+`KEY ok 0.6MB [via host] attached ATT (DOI found)`, `KEY skipped: already has a PDF (ATT)`,
+`KEY FAILED: reason`, or `KEY not run: stopped (...)`. Mention `no text layer (scan)`
+results to the user: those PDFs could not be checked. Without `--attach` it only
+downloads (to `--out DIR`, else a cache that a later `--attach` run uses).
+Only one `ztab` runs at a time; put every key in one call.
+
+Other inputs: `--open URL` (one item: a given article page or PDF link, for an
+item without a DOI or a wrong DOI), `--direct` (no proxy), `--library-id N`
+(group library).
+
+## When a paper fails
+
+- **`no access: ... offers to sell the article`**: WashU lacks it at that publisher.
+  Try JSTOR if the journal is there:
+  `ztab --key K --open "https://www.jstor.org/stable/pdf/<ID>.pdf?acceptTC=1" --attach`.
+  Find the ID by searching
   `www-jstor-org.libproxy.washu.edu/action/doBasicSearch?Query="<title>"` with
-  browse: match `/stable/<ID>` in any `[href]`, not just `<a>`.
-  JSTOR terms: the user accepts once.
-- **Sign-in page** (the tab is left open): ask the user to finish WashU SSO and
-  Duo, then rerun. Never enter credentials.
-- **Verification or CAPTCHA**: stop and hand the paper to the user. Never retry
-  or fake input.
-- **ScienceDirect** (`10.1016/`) always bounces scripted tabs to the article
-  page. Use the click flow below.
+  browse: match `/stable/<ID>` in any `[href]`, not just `<a>`. JSTOR terms: the
+  user accepts once.
+- **`not a PDF; landed on ...`**: no subscription, or a PDF link the tool doesn't
+  know. Check the page before concluding (a page naming the institution has
+  access; add the pattern to `PROBE` in `scripts/zotero_pdf/chrome_tabs.py` or a
+  rule to `publishers.json`).
+- **WashU sign-in**: the tool brings the sign-in tab forward, notifies the user and
+  waits up to five minutes (`--login-timeout`), then goes on. If it times out
+  (`exit 3`, tab left open), ask the user to finish SSO and Duo, then rerun the same
+  command. Never enter credentials.
+- **`verification page`** (CAPTCHA, bot check): the tab is left open and the batch
+  stops. Hand the paper to the user. Never retry or fake input.
+- **ScienceDirect** (`10.1016/`) bounces scripted tabs to a verification page, so
+  the tool refuses it at once. Use the click flow below.
+- **`does not look like this item`**: the PDF is for another paper, or the item's
+  metadata is wrong. Look before overriding with `--no-title-check`.
+- **`import outcome is uncertain`** (the batch stops): Zotero didn't confirm an
+  import. Run `zb get --key K --children`; if no new PDF is there, rerun with
+  `--retry-uncertain`. The fetched PDF is kept, so it isn't downloaded again.
 
-`--open` also takes a direct PDF URL. `ztab --tabs <URL prefix>` lists matching
-open tabs, without query strings. `ztab --key K --tab-prefix <prefix> --attach`
-saves a PDF that is already open; duplicates of one URL are fine.
-
-## Batch downloader (`zpdf`)
-
-`python3 ~/.codex/skills/zotero-direct/scripts/zotero_official_pdfs.py --manifest @jobs.json --attach --no-login-wait --proxy washu`
-(`[{"zotero_key":K,"doi":D}|{"zotero_key":K,"pdf_urls":[..]}]`; or `--key K --doi D`).
-
-Output groups ids by status:
-`{"ok":..,"attached":[..],"failed":{id:error},"not_run":[..]}`. `--full` gives
-one result per job. Run it in the background. Reruns resume from the journal
-`~/.cache/zotero-codex-bridge/pdfs/report.json`; never delete it. Useful flags:
-`--only ID..`, `--add`, `--timeout S`.
-
-For a failed id, retry it with `ztab --open` first. Some errors need something
-else:
-- `login_pending` or exit 3: SSO, as above.
-- `Import outcome is uncertain`: run `zb get --key K --children`; if there is
-  no PDF, rerun with `--retry-uncertain --only ID`.
-- `Existing PDFs require ...`: ask the user whether to add or replace.
-
-DOI-prefix rules live in `scripts/zotero_pdf/publishers.json`. Templates take
-`{doi}`, `{suffix}` and `{suffix_nodots}`.
+Check open tabs (`ztab --tabs <URL prefix>`) before calling a paper unavailable.
+`ztab --key K --tab-prefix <prefix> --attach` saves a PDF that is already open in a
+tab; duplicates of one URL are fine.
 
 ## Click flow (ScienceDirect), with browse
 
@@ -83,7 +82,7 @@ DOI-prefix rules live in `scripts/zotero_pdf/publishers.json`. Templates take
    the user to allow Automatic downloads for `pdf.sciencedirectassets.com`
    (Site settings → Additional permissions).
 5. Fallback: the user presses download in each tab, then
-   `ztab --key K --download-match <PII> --attach`.
+   `ztab --key K --download-match <PII> --attach` (a download from the last two hours).
 
 Other in-page sources: on SSRN, `fetch('/sol3/Delivery.cfm?abstractid=<ID>')`
 in a `papers.ssrn.com` tab; it needs Automatic downloads too. On IMF, use the
@@ -94,10 +93,5 @@ page's "Download PDF" link, fetched in the page. Any PDF already on disk:
 
 - If Claude Code's permission check blocks a bulk download, stop and tell the
   user. Do not split the batch to get around it.
-- Check open tabs (`ztab --tabs`) before calling a paper unavailable. A failed
-  run can leave the PDF open in a tab.
-- Tabs are opened and navigated through the browse extension (`~/.local/bin/browse`,
-  tab group `zotero-pdf`), so Chrome stays in the background; AppleScript only
-  reads, saves and closes them. AppleScript's `make new tab` and `set URL`, and
-  `open -g`, all bring Chrome to the front: they are only the fallback when browse
-  is not connected. Only a sign-in brings Chrome forward on purpose.
+- The tool's tabs are in the `zotero-pdf` tab group. It reads only its own tabs,
+  and Chrome's download records for the links it opened; never cookies.

@@ -11,10 +11,11 @@ without UI automation, and download paywalled PDFs through WashU library access.
   injects it into the XPI in place of `__CODEX_BRIDGE_TOKEN__`). Actions are
   listed in `docs/API.md`.
 - **Agent skill** `zotero-direct` (`skill/`): `SKILL.md`, the bridge CLI
-  `zotero_bridge.py` (`zb`), the per-paper PDF saver `zotero_tab_pdf.py`
-  (`ztab`, the default), and the batch downloader `zotero_official_pdfs.py` +
-  `zotero_pdf/` (`zpdf`). Both use Juan's Chrome session (own tabs through
-  `~/.local/bin/browse`, which keeps Chrome in the background) and WashU EZproxy.
+  `zotero_bridge.py` (`zb`), and the PDF saver `zotero_tab_pdf.py` (`ztab`) with
+  its modules in `zotero_pdf/`. `ztab` fetches PDFs for many items in one call
+  through WashU EZproxy in Juan's Chrome (background tabs through
+  `~/.local/bin/browse`), checks them against the items and attaches them.
+  Agent playbook: `skill/references/pdf-downloads.md`.
 - `scripts/install-skill.sh` copies `skill/` into `~/.codex/skills/zotero-direct`
   and `~/.claude/skills/zotero-direct` (`~/.claude_edu/skills/zotero-direct` is
   a symlink to the latter). `scripts/deploy.sh` builds the XPI and upgrades the
@@ -28,17 +29,18 @@ without UI automation, and download paywalled PDFs through WashU library access.
 - After changing the plugin, bump `manifest.json`'s version before
   `deploy.sh` (it refuses downgrades and same-version installs without
   `--allow-same-version`).
-- Don't delete `~/.cache/zotero-codex-bridge/pdfs/report.json`: `zpdf`'s journal
-  prevents duplicate attachments after interrupted imports.
+- Don't delete `~/.cache/zotero-codex-bridge/imports.json` while it lists items:
+  those imports were sent but never confirmed, and the entries prevent duplicates.
+- Never make `ztab` get past a verification page or CAPTCHA, or ScienceDirect's
+  check; never read cookies or credentials.
 - Checks: `python3 -m unittest discover -s tests -p 'test_*.py'`,
   `node --test tests/*.cjs`. Both are offline (no Chrome, no Zotero).
+  Changes to `ztab` also need a live check: download-only (`--out DIR`, plus
+  `--add` for items that have PDFs) on a few publishers changes nothing in Zotero.
 
 ## Folders
 
-- `docs/`: `API.md` (bridge actions, installed with the skill),
-  `pdf-downloads.md` (maintainer doc for `zpdf`; agents read
-  `skill/references/pdf-downloads.md`).
-- `examples/`: sample `zpdf` manifest with placeholder keys.
+- `docs/`: `API.md` (bridge actions, installed with the skill).
 - `icons/`: plugin icon (SVG source, 48 and 96 px PNGs).
 - `build/`: XPI output (gitignored).
 - `tests/`: Python and Node tests.
