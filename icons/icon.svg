@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#E0453F"/>
+      <stop offset="1" stop-color="#8F1D2E"/>
+    </linearGradient>
+    <linearGradient id="term" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2A2733"/>
+      <stop offset="1" stop-color="#17151D"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+
+  <!-- bowstring bridge -->
+  <g fill="none" stroke="#FFF6EC" stroke-linecap="round">
+    <path d="M20 62 Q64 2 108 62" stroke-width="7"/>
+    <g stroke-width="3.5">
+      <line x1="42" y1="42" x2="42" y2="62"/>
+      <line x1="53" y1="35" x2="53" y2="62"/>
+      <line x1="64" y1="32.5" x2="64" y2="62"/>
+      <line x1="75" y1="35" x2="75" y2="62"/>
+      <line x1="86" y1="42" x2="86" y2="62"/>
+    </g>
+    <line x1="14" y1="62" x2="114" y2="62" stroke-width="6"/>
+  </g>
+
+  <!-- left abutment: a paper -->
+  <path d="M15 68 h22 l11 11 v31 a5 5 0 0 1 -5 5 h-28 a5 5 0 0 1 -5 -5 v-37 a5 5 0 0 1 5 -5 z" fill="#FFF6EC"/>
+  <path d="M37 68 v8 a3 3 0 0 0 3 3 h8 z" fill="#F2C9BE"/>
+  <g stroke="#B32B36" stroke-width="3" stroke-linecap="round">
+    <line x1="17" y1="88" x2="40" y2="88"/>
+    <line x1="17" y1="96" x2="40" y2="96"/>
+    <line x1="17" y1="104" x2="31" y2="104"/>
+  </g>
+
+  <!-- right abutment: a terminal -->
+  <rect x="80" y="68" width="38" height="47" rx="5" fill="url(#term)" stroke="#FFF6EC" stroke-width="2.5"/>
+  <g fill="none" stroke="#FFF6EC" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <polyline points="88,82 96,90 88,98"/>
+    <line x1="100" y1="101" x2="110" y2="101"/>
+  </g>
+</svg>

@@ -1,3 +1,5 @@
+<img src="icons/icon.svg" alt="" width="96" align="right">
+
 # Zotero Codex Bridge
 
 Direct, authenticated access from coding agents (Codex and Claude Code) to

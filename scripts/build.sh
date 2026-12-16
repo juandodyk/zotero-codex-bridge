@@ -23,11 +23,13 @@ staging_dir="$(mktemp -d)"
 trap 'rm -rf "$staging_dir"' EXIT
 mkdir -p "$output_dir"
 cp "$project_dir/manifest.json" "$project_dir/bootstrap.js" "$project_dir/README.md" "$staging_dir/"
+mkdir -p "$staging_dir/icons"
+cp "$project_dir/icons/icon.png" "$project_dir/icons/icon@2x.png" "$staging_dir/icons/"
 TOKEN="$token" perl -pi -e 's/__CODEX_BRIDGE_TOKEN__/$ENV{TOKEN}/g' "$staging_dir/bootstrap.js"
 
 (
   cd "$staging_dir"
-  zip -q -r "$output_file" manifest.json bootstrap.js README.md
+  zip -q -r "$output_file" manifest.json bootstrap.js README.md icons
 )
 
 unzip -t "$output_file" >/dev/null
