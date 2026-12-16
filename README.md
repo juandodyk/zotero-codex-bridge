@@ -29,7 +29,7 @@ headers and browser-origin requests.
 ./scripts/build.sh
 ```
 
-The XPI is written to `build/zotero-codex-bridge-0.4.1.xpi`. To install it,
+The XPI is written to `build/zotero-codex-bridge-<version>.xpi`. To install it,
 open Zotero and choose **Tools → Plugins → Tools for all plugins → Install
 Plugin From File…**.
 
