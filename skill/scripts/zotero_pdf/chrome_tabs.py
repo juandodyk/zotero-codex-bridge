@@ -50,7 +50,9 @@ PROBE = r"""(_, doi) => {
                ready: document.readyState, links: []};
   if (out.ct === 'application/pdf') return out;
   const d = (doi || '').toLowerCase();
-  const ours = u => { try { return !d || decodeURIComponent(u).toLowerCase().includes(d) } catch { return false } };
+  // This DOI and not a longer one (10.1/abc1 is not 10.1/abc10); ".pdf" may follow it.
+  const exact = new RegExp(d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![a-z0-9_/-])(?!\\.(?!pdf(?![a-z0-9]))[a-z0-9])');
+  const ours = u => { try { return !d || exact.test(decodeURIComponent(u).toLowerCase()) } catch { return false } };
   const add = u => {
     if (!u) return;
     try { u = new URL(u, location.href).href } catch { return }
@@ -189,11 +191,15 @@ class ChromeTab:
             old.unlink(missing_ok=True)
         _applescript("save", self.id, path)
         saved = []
-        for _ in range(120):   # Chrome writes asynchronously
+        for _ in range(300):   # Chrome writes asynchronously; never take an unfinished file
             saved = [p for p in path.parent.glob(path.name + "*") if p.is_file()]
             if saved and not any(p.name.endswith(".crdownload") for p in saved):
                 break
             time.sleep(0.1)
+        else:
+            for candidate in saved:
+                candidate.unlink(missing_ok=True)
+            return None
         found = None
         for candidate in saved:
             with open(candidate, "rb") as handle:

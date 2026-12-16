@@ -16,8 +16,9 @@ SAGE, ACM, NBER, PNAS, De Gruyter, JSTOR), then the DOI's article page, followin
 the page's own PDF link (citation metadata, Ingenta download forms, Wiley's
 viewer, Atypon `/doi/pdf/` links) and catching PDFs that Chrome downloads
 instead of showing. It checks each PDF against its item (DOI, title words, or
-authors with year or page) before attaching. Up to three tabs run at once, one per
-publisher (`--parallel N`). Chrome stays in the background except for a sign-in.
+authors with year or page) before attaching, then names the file as Zotero does.
+Up to three tabs run at once, one per publisher (`--parallel N`). Chrome stays in
+the background except for a sign-in.
 
 It prints one line per key:
 `KEY ok 0.6MB [via host] attached ATT (DOI found)`, `KEY skipped: already has a PDF (ATT)`,
@@ -27,8 +28,8 @@ downloads (to `--out DIR`, else a cache that a later `--attach` run uses).
 Only one `ztab` runs at a time; put every key in one call.
 
 Other inputs: `--open URL` (one item: a given article page or PDF link, for an
-item without a DOI or a wrong DOI), `--direct` (no proxy), `--library-id N`
-(group library).
+item without a DOI or a wrong DOI; the item's DOI is then ignored), `--direct`
+(no proxy), `--library-id N` (group library).
 
 ## When a paper fails
 

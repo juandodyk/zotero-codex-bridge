@@ -105,6 +105,10 @@ class IdentityTests(TemporaryTest):
     def test_doi_passes_even_split_by_whitespace(self):
         self.assertEqual(self.check("Quarterly Journal\n doi: 10.2307/ 2118401 ..."), (True, "DOI found"))
 
+    def test_a_longer_doi_is_not_this_doi(self):
+        ok, note = self.check("doi: 10.2307/21184012 " + "lorem " * 60)
+        self.assertNotEqual(note, "DOI found")
+
     def test_title_words(self):
         filler = " lorem" * 60
         self.assertTrue(self.check("Geographic localization of knowledge" + filler)[0])
@@ -131,22 +135,35 @@ class FakeBridge:
     def __init__(self, item):
         self.item = item
         self.attach_error = None
-        self.attached = []
+        self.get_error_after_attach = False
+        self.attached, self.renamed = [], []
 
     def get(self, ref):
+        if self.get_error_after_attach and self.attached:
+            raise PDFError("Bridge request 'item.get' timed out after 30s.")
         return {**self.item, "children": list(self.item.get("children", []))}
+
+    def add_child(self, filename, key="NEWPDF01"):
+        self.item.setdefault("children", []).append(
+            {"key": key, "itemType": "attachment", "contentType": "application/pdf", "filename": filename})
 
     def attach(self, ref, path):
         if self.attach_error:
             if self.attach_error.startswith("arrives"):
-                self.item.setdefault("children", []).append(
-                    {"key": "NEWPDF01", "itemType": "attachment", "contentType": "application/pdf"})
+                self.add_child(Path(path).name)
+                raise PDFError("Bridge request 'item.attach' timed out after 600s.")
+            if self.attach_error.startswith("unrelated"):
+                self.add_child("synced-from-elsewhere.pdf", "OTHER001")
                 raise PDFError("Bridge request 'item.attach' timed out after 600s.")
             raise PDFError(self.attach_error)
-        self.item.setdefault("children", []).append(
-            {"key": "NEWPDF01", "itemType": "attachment", "contentType": "application/pdf"})
-        self.attached.append(path)
+        self.add_child(Path(path).name)
+        self.attached.append(Path(path).name)
         return "NEWPDF01"
+
+    def call(self, action, data):
+        assert action == "attachments.rename"
+        self.renamed.append(data["items"][0]["key"])
+        return [{"key": data["items"][0]["key"], "status": "renamed"}]
 
 
 PARENT = {"key": "PARENT01", "itemType": "journalArticle", "title": "A", "DOI": "10.1086/1"}
@@ -195,6 +212,8 @@ class SaverTests(TemporaryTest):
         self.assertEqual(result["attachment"], "NEWPDF01")
         self.assertEqual(self.log.data["items"], {})
         self.assertFalse(s.pending_path(job).exists())
+        self.assertRegex(self.bridge.attached[0], r"^PARENT01-[0-9a-f]{12}\.pdf$")   # unique to the bytes
+        self.assertEqual(self.bridge.renamed, ["NEWPDF01"])                            # then Zotero's name
 
     def test_import_that_arrives_despite_a_timeout_is_confirmed(self):
         s = self.saver(PARENT, attach=True)
@@ -218,10 +237,51 @@ class SaverTests(TemporaryTest):
         self.assertEqual(retried.path, s.pending_path(job))
 
     def test_earlier_import_that_arrived_is_reported_not_resent(self):
-        self.log.set("user-PARENT01", {"before": [], "sent": "t"})
-        result = self.saver({**PARENT, "children": [OLDPDF]}, attach=True).prepare("PARENT01")
+        self.log.set("user-PARENT01", {"before": [], "sent": "t", "filename": "PARENT01-abc.pdf"})
+        child = {**OLDPDF, "filename": "PARENT01-abc.pdf"}
+        result = self.saver({**PARENT, "children": [child]}, attach=True).prepare("PARENT01")
         self.assertEqual((result["status"], result["attachment"]), ("ok", "OLDPDF01"))
         self.assertEqual(self.log.data["items"], {})
+
+    def test_an_unrelated_new_pdf_does_not_confirm_a_lost_import(self):
+        s = self.saver(PARENT, attach=True)
+        self.bridge.attach_error = "unrelated sync"
+        with self.assertRaises(UncertainImport):
+            s.finish(s.prepare("PARENT01"), self.pdf())
+
+    def test_unconfirmable_answer_is_uncertain(self):
+        s = self.saver(PARENT, attach=True)
+        job = s.prepare("PARENT01")
+        self.bridge.get_error_after_attach = True
+        with self.assertRaises(UncertainImport):
+            s.finish(job, self.pdf())
+        self.assertEqual(self.log.data["items"]["user-PARENT01"]["key"], "NEWPDF01")
+
+    def test_retry_uncertain_keeps_the_entry_until_a_new_import_is_sent(self):
+        self.log.set("user-PARENT01", {"before": [], "sent": "t", "filename": "PARENT01-abc.pdf"})
+        job = self.saver(PARENT, retry_uncertain=True).prepare("PARENT01")   # download-only run
+        self.assertIsInstance(job, Job)
+        self.assertIn("user-PARENT01", self.log.data["items"])
+
+    def test_open_url_overrides_the_doi_and_any_kept_pdf(self):
+        s = self.saver(PARENT)
+        s.keep(Job("PARENT01"), self.pdf())
+        job = s.prepare("PARENT01", url="https://doi.org/10.1/right")
+        self.assertEqual((job.urls, job.path, job.doi), (["https://doi.org/10.1/right"], None, ""))
+
+    def test_source_deleted_only_if_unchanged_and_out_may_be_the_same_file(self):
+        s = self.saver(PARENT, attach=True, out=self.root)
+        original = self.root / "PARENT01.pdf"
+        original.write_bytes(PDF)
+        stamp = (original.stat().st_size, original.stat().st_mtime_ns)
+        job = s.prepare("PARENT01", fetch=False)
+        result = s.finish(job, original, source=(original, stamp), delete_source=True)
+        self.assertEqual(result["note"], "source deleted")
+        original.write_bytes(PDF)
+        self.bridge.item["children"] = []
+        result = s.finish(job, original, source=(original, (1, 1)), delete_source=True)
+        self.assertIn("changed", result["note"])
+        self.assertTrue(original.exists())
 
     def test_refused_file_clears_the_log(self):
         s = self.saver(PARENT, attach=True)
@@ -341,8 +401,24 @@ class FetcherTests(TemporaryTest):
                  "https://pub.org/doi/pdf/10.1/a?download=true": {"download": True}}
         (path, via), _, _ = self.fetch(pages, ["https://pub.org/abs/1"], downloads=downloads)
         self.assertEqual(path.read_bytes(), PDF)
-        downloads.wait.assert_called_with("/doi/pdf/10.1/a", 7, 1)
+        self.assertEqual(downloads.wait.call_args.args[:3],
+                         (["https://pub.org/doi/pdf/10.1/a?download=true",
+                           "https://pub-org.libproxy.washu.edu/doi/pdf/10.1/a?download=true"], 7, 1))
         self.assertFalse(source.exists())   # moved out of ~/Downloads
+
+    def test_refused_navigation_moves_on_to_the_next_url(self):
+        pages = {"https://doi.org/x": {"ct": "application/pdf"}}
+        original = FakeTab.goto
+        def goto(tab, url, timeout):
+            if url == "https://pub.org/blocked":
+                raise saver.BrowseError("net::ERR_BLOCKED_BY_CLIENT")
+            return original(tab, url, timeout)
+        with mock.patch.object(FakeTab, "goto", goto):
+            (path, via), _, _ = self.fetch(pages, ["https://pub.org/blocked", "https://doi.org/x"])
+        self.assertEqual(via, "https://doi.org/x")
+        with mock.patch.object(FakeTab, "goto", goto):
+            error, _, _ = self.fetch(pages, ["https://pub.org/blocked"])
+        self.assertIn("BLOCKED", str(error))
 
     def test_verification_page_stops_and_keeps_the_tab(self):
         pages = {"https://pub.org/a": {"title": "Just a moment...", "text": "Checking your browser"}}
@@ -360,6 +436,17 @@ class FetcherTests(TemporaryTest):
         (path, via), _, tab = self.fetch(pages, ["https://pub.org/a"])
         self.assertTrue(tab.foregrounded)
         self.assertEqual(via, "https://pub.org/pdf")
+
+    def test_a_failed_sign_in_stops_the_other_tabs_at_once(self):
+        sso = "https://login.microsoftonline.com/x"
+        pages = {"https://pub.org/a": {"redirect": sso}, sso: {}}
+        error, _, _ = self.fetch(pages, ["https://pub.org/a"], login_timeout=5)
+        self.assertIsInstance(error, LoginRequired)
+
+    def test_a_pdf_whose_url_looks_like_a_login_is_still_a_pdf(self):
+        pages = {"https://pub.org/files/login.pdf": {"ct": "application/pdf"}}
+        (path, via), _, tab = self.fetch(pages, ["https://pub.org/files/login.pdf"])
+        self.assertFalse(tab.foregrounded)
 
     def test_sign_in_without_waiting_leaves_the_tab(self):
         sso = "https://login.microsoftonline.com/x"
@@ -429,18 +516,20 @@ class DownloadsTests(TemporaryTest):
         baseline = self.downloads.baseline()
         self.insert(2, "https://other.org/x.pdf", "/x.pdf")
         self.insert(3, PROXY_URL + "?download=true", wanted)
-        self.assertEqual(self.downloads.wait("/doi/pdf/10.1234/paper", baseline, 1), wanted)
+        self.assertEqual(self.downloads.wait([PROXY_URL + "?download=true"], baseline, 1), wanted)
+        with self.assertRaisesRegex(PDFError, "another tab"):
+            self.downloads.wait([PROXY_URL + "?download=true"], baseline, 1, claim=lambda identity: False)
 
     def test_two_matching_downloads_are_refused(self):
         self.insert(1, PROXY_URL, "/a.pdf")
         self.insert(2, PROXY_URL, "/b.pdf")
         with self.assertRaisesRegex(PDFError, "several"):
-            self.downloads.wait("/doi/pdf/10.1234/paper", 0, 1)
+            self.downloads.wait([PROXY_URL], 0, 1)
 
     def test_no_download_returns_none(self):
         with mock.patch("zotero_pdf.downloads.time.monotonic", side_effect=[0, 0, 9, 9]), \
                 mock.patch("zotero_pdf.downloads.time.sleep"):
-            self.assertIsNone(self.downloads.wait("/doi/pdf/10.1234/paper", 0, 30))
+            self.assertIsNone(self.downloads.wait([PROXY_URL], 0, 30))
 
     def test_recent_match_must_be_fresh_and_unique(self):
         fresh, stale = self.root / "fresh.pdf", self.root / "stale.pdf"

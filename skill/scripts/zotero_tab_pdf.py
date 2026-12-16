@@ -20,6 +20,7 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 
@@ -56,8 +57,10 @@ def failed(key, error):
     return {"key": key, "status": "failed", "error": str(error)}
 
 
-def from_disk(saver, job, args):
-    """A PDF that is already open in a tab or on disk: (path, source file or None)."""
+def from_disk(job, args):
+    """A PDF already open in a tab or on disk, copied into the work folder:
+    (copy, (original, its size and mtime) or None, the user's tab to close or None)."""
+    workdir = Path(args.workdir)
     if args.tab_prefix:
         tabs = ChromeTab.find(args.tab_prefix)
         if len(tabs) > 1 and len({t.status()[0] for t in tabs}) == 1:
@@ -67,21 +70,25 @@ def from_disk(saver, job, args):
         tab = tabs[0]
         if tab.status()[1]:
             raise PDFError("the tab is still loading; retry when the PDF is shown")
-        path = tab.save_pdf(Path(args.workdir) / f"{job.key}-tab")
+        path = tab.save_pdf(workdir / f"{job.key}-tab")
         if not path:
             raise PDFError("the tab is not showing a PDF (security check or HTML page?); hand it to the user")
-        if args.close:
-            tab.close()
-        return path, None
+        return path, None, tab if args.close else None
     if args.download_match:
-        return ChromeDownloads().recent(args.download_match), None   # Chrome's file stays put
-    path = Path(args.file or Path.home() / "Downloads" / f"{job.key}.pdf").expanduser()
-    if not path.is_file():
-        raise PDFError(f"{path} not found; was the download saved under that name?")
-    with open(path, "rb") as handle:
+        original = ChromeDownloads().recent(args.download_match)   # Chrome's file stays put
+        copy = workdir / f"{job.key}-download.pdf"
+        shutil.copyfile(original, copy)
+        return copy, None, None
+    original = Path(args.file or Path.home() / "Downloads" / f"{job.key}.pdf").expanduser().resolve()
+    if not original.is_file():
+        raise PDFError(f"{original} not found; was the download saved under that name?")
+    stamp = (original.stat().st_size, original.stat().st_mtime_ns)
+    copy = workdir / f"{job.key}-file.pdf"   # a private snapshot: the import can't see later changes
+    shutil.copyfile(original, copy)
+    with open(copy, "rb") as handle:
         if handle.read(5) != b"%PDF-":
-            raise PDFError(f"{path.name} is not a PDF (an HTML or security-check page?)")
-    return path, path
+            raise PDFError(f"{original.name} is not a PDF (an HTML or security-check page?)")
+    return copy, (original, stamp), None
 
 
 def run(args, keys):
@@ -115,10 +122,12 @@ def run(args, keys):
         def finish(job, path, via=None, **kwargs):
             try:
                 results[job.key] = saver.finish(job, path, via, **kwargs)
-            except PDFError as error:
+                return True
+            except (PDFError, OSError) as error:
                 results[job.key] = failed(job.key, error)
                 if isinstance(error, UncertainImport):
                     stop.append("an import is uncertain")
+                return False
 
         if on_disk:
             for job in jobs:
@@ -126,11 +135,15 @@ def run(args, keys):
                     not_run(job)
                     continue
                 try:
-                    path, source = from_disk(saver, job, args)
-                except PDFError as error:
+                    path, source, tab = from_disk(job, args)
+                except (PDFError, OSError) as error:
                     results[job.key] = failed(job.key, error)
                     continue
-                finish(job, path, source=source, delete_source=args.delete_source)
+                if finish(job, path, source=source, delete_source=args.delete_source) and tab:
+                    try:
+                        tab.close()   # the user's tab, once its PDF is safely stored
+                    except PDFError:
+                        pass
             return [results[key] for key in keys]
         for job in [j for j in jobs if j.path]:   # fetched by an earlier run, not yet attached
             if stop:
@@ -153,7 +166,9 @@ def run(args, keys):
                 if isinstance(error, LoginRequired):
                     results[job.key]["login"] = True
             elif stop:
+                saver.keep(job, path)
                 not_run(job)
+                results[job.key]["error"] += "; its PDF is kept for the next run"
             else:
                 finish(job, path, via)
     return [results[key] for key in keys]

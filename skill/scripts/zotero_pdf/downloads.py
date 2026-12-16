@@ -50,28 +50,34 @@ class ChromeDownloads:
     def baseline(self):
         return self.query("SELECT COALESCE(MAX(id), 0) FROM downloads")[0][0]
 
-    def _rows(self, needle, after=0, since=None):
+    def _rows(self, needles, after=0, since=None):
+        needles = [needles] if isinstance(needles, str) else list(needles)
         sql = """SELECT DISTINCT d.id, d.target_path, d.state, d.received_bytes, d.total_bytes
                  FROM downloads d JOIN downloads_url_chains u ON u.id = d.id
-                 WHERE d.id > ? AND instr(u.url, ?) > 0"""
-        params = [after, needle]
+                 WHERE d.id > ? AND (""" + " OR ".join("instr(u.url, ?) > 0" for _ in needles) + ")"
+        params = [after, *needles]
         if since is not None:
             sql += " AND d.start_time >= ?"
             params.append(int((since + CHROME_EPOCH_OFFSET) * 1_000_000))
         return self.query(sql + " ORDER BY d.id", params)
 
-    def wait(self, needle, after, timeout):
-        """The completed download, started after row `after`, whose URL contains needle.
+    def wait(self, urls, after, timeout, claim=lambda identity: True):
+        """The completed download, started after row `after`, whose redirect chain contains
+        one of these exact URLs. claim(id) must accept it (one tab per download).
 
         None if no such download starts within a few seconds (the link showed a page instead);
         an error if two match, or Chrome canceled or interrupted it."""
-        start = time.monotonic()
+        start, claimed = time.monotonic(), None
         while True:
-            rows = self._rows(needle, after)
+            rows = self._rows(urls, after)
             if len(rows) > 1:
                 raise PDFError("Chrome started several downloads for this link; not choosing one")
             if rows:
-                _, path, state, received, total = rows[0]
+                identity, path, state, received, total = rows[0]
+                if claimed != identity:
+                    if not claim(identity):
+                        raise PDFError("another tab already took this download")
+                    claimed = identity
                 if state == 2:
                     raise PDFError("Chrome's download was canceled")
                 if state == 3:

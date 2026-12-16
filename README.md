@@ -144,9 +144,12 @@ the PDF against the item, then attaches it. Up to three tabs run at once, one
 per publisher. On a WashU sign-in page it brings that tab forward and waits for
 you. Cookies and credentials stay in Chrome.
 
-Imports are recorded in `~/.cache/zotero-codex-bridge/imports.json` before they are
-sent, so a run interrupted mid-import never imports the same PDF twice. PDFs
-waiting to be attached are kept in `~/.cache/zotero-codex-bridge/pending/`.
+Each PDF is sent under a name unique to its bytes and recorded in
+`~/.cache/zotero-codex-bridge/imports.json` first, so a run interrupted mid-import
+can tell whether it arrived and never imports it twice. Once confirmed, the file
+is renamed with Zotero's own naming template. PDFs waiting to be attached (after
+a download-only run or a stopped batch) are kept in
+`~/.cache/zotero-codex-bridge/pending/` and used by the next run.
 
 Modules in `skill/scripts/zotero_pdf/`: `saver.py` (the run: Zotero, tabs, imports),
 `chrome_tabs.py` (tabs through browse and AppleScript, and the page reader `PROBE`),

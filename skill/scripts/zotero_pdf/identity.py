@@ -21,9 +21,9 @@ def check(item, path):
     if result.returncode:
         return False, "could not read the PDF's text (" + (result.stderr.strip().splitlines() or ["pdftotext failed"])[-1][:120] + ")"
     text = result.stdout
-    flat = re.sub(r"\s+", "", text).lower()
     doi = (item.get("DOI") or "").strip().lower()
-    if doi and doi in flat:
+    # The DOI, possibly broken across lines, and not the start of a longer DOI.
+    if doi and re.search(r"\s*".join(map(re.escape, doi)) + r"(?![a-z0-9_/-])(?!\.[a-z0-9])", text.lower()):
         return True, "DOI found"
     if len(text.strip()) < 200:
         return True, "no text layer (scan); not checked"

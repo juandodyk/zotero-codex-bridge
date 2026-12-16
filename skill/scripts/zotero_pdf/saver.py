@@ -84,6 +84,7 @@ class Job:
     item: dict = field(default_factory=dict)
     urls: list = field(default_factory=list)
     path: Path | None = None   # a PDF fetched earlier and not yet attached
+    explicit: bool = False     # urls came from --open: don't second-guess them with the item's DOI
 
     @property
     def ref(self):
@@ -95,6 +96,9 @@ class Job:
 
     @property
     def doi(self):
+        """The item's DOI, unless --open overrides it (the DOI may be the thing that is wrong)."""
+        if self.explicit:
+            return ""
         try:
             return normalize_doi(self.item.get("DOI") or "")
         except PDFError:
@@ -132,21 +136,31 @@ class Fetcher:
     def __init__(self, options, downloads=None, notify=notify):
         self.options, self.downloads, self.notify = options, downloads, notify
         self.login_lock = threading.Lock()
-        self.signed_in = 0.0   # when a sign-in last finished
+        self.signed_in = 0.0        # when a sign-in last finished
+        self.login_failed = None    # set when the user's sign-in timed out: other tabs stop too
+        self.signing_in = threading.Event()   # no new paper starts while the user signs in
+        self.claim_lock = threading.Lock()
+        self.claimed = set()        # Chrome download ids already taken by a tab
 
     def fetch(self, job, workdir):
         """(path, url the PDF came from)."""
         tab = ChromeTab.open()
         keep = self.options.keep_open
         try:
-            seen, paywall, where = set(), [], None   # pages opened for this paper, by any of its URLs
+            seen, paywall, where, refused = set(), [], None, None   # pages opened for this paper
             for url in job.urls:
-                if url.startswith("https://doi.org/") and job.doi:
+                if url.startswith("https://doi.org/") and job.doi and not job.explicit:
                     url = resolve(job.doi) or url
-                path, where = self._follow(tab, job, via_proxy(url) if self.options.proxy else url,
-                                           workdir, seen, paywall)
+                try:
+                    path, where = self._follow(tab, job, via_proxy(url) if self.options.proxy else url,
+                                               workdir, seen, paywall)
+                except BrowseError as error:   # e.g. Chrome refused the navigation: try the next URL
+                    refused = error
+                    continue
                 if path:
                     return path, where
+            if refused and not where:
+                raise refused
             if paywall:
                 raise PDFError(f"no access: {shown(paywall[-1])} offers to sell the article "
                                "(WashU lacks it there; try JSTOR)")
@@ -172,16 +186,19 @@ class Fetcher:
                 continue
             seen.add(nofragment(url))
             opened += 1
-            baseline = self._baseline()
-            result = tab.goto(url, self.options.timeout)
-            if result.get("aborted"):
-                path = self._downloaded(url, baseline, job, workdir)
-                if path:
-                    return path, url
-            elif result.get("challenge"):
-                raise Verification(f"verification page at {shown(result.get('url') or url)}; "
-                                   "tab left open: hand it to the user")
-            page = self._settle(tab, job, url)
+            page = None
+            while page is None:   # again once if another tab's sign-in finished meanwhile
+                started = time.monotonic()
+                baseline = self._baseline()
+                result = tab.goto(url, self.options.timeout)
+                if result.get("aborted"):
+                    path = self._downloaded(url, baseline, job, workdir)
+                    if path:
+                        return path, url
+                elif result.get("challenge"):
+                    raise Verification(f"verification page at {shown(result.get('url') or url)}; "
+                                       "tab left open: hand it to the user")
+                page = self._settle(tab, job, started)
             where = page["url"]
             seen.add(nofragment(where))
             if page.get("ct") == "application/pdf":
@@ -210,28 +227,39 @@ class Fetcher:
             return None
 
     def _downloaded(self, url, baseline, job, workdir):
-        """The PDF Chrome downloaded for url, moved out of ~/Downloads."""
-        needle = urlsplit(unproxify(url)).path
-        if baseline is None or len(needle) < 6:
+        """The PDF Chrome downloaded for exactly this URL, moved out of ~/Downloads once checked."""
+        if baseline is None:
             return None
-        source = self.downloads.wait(needle, baseline, self.options.timeout)
-        if not source:
+        original = nofragment(unproxify(url))
+        needles = list(dict.fromkeys([nofragment(url), original, proxify(original) or original]))
+        found = self.downloads.wait(needles, baseline, self.options.timeout,
+                                    claim=self._claim)
+        if not found:
             return None
         target = workdir / f"{job.key}-download.pdf"
-        shutil.copyfile(source, target)
-        with open(target, "rb") as handle:
-            if handle.read(5) != b"%PDF-":
-                target.unlink()
-                return None
-        source.unlink(missing_ok=True)   # this run made the download
+        shutil.copyfile(found, target)
+        try:
+            pdf_digest(target, self.options.max_bytes)
+        except PDFError:
+            target.unlink(missing_ok=True)
+            return None
+        found.unlink(missing_ok=True)   # this run made the download, and a checked copy exists
         return target
+
+    def _claim(self, identity):
+        """Each Chrome download goes to one tab only."""
+        with self.claim_lock:
+            if identity in self.claimed:
+                return False
+            self.claimed.add(identity)
+            return True
 
     def _probe(self, tab, job, wait=None):
         """Read the page once it has loaded (retries while it is between documents)."""
         deadline = time.monotonic() + (wait or self.options.timeout)
         while True:
             try:
-                page = tab.probe(job.doi)
+                page = tab.probe(job.doi)   # empty with --open: links aren't filtered by DOI
                 if page.get("ready") == "complete" or page.get("ct") == "application/pdf":
                     return page
             except BrowseError:
@@ -242,13 +270,16 @@ class Fetcher:
                 raise PDFError("the page did not finish loading")
             time.sleep(0.3)
 
-    def _settle(self, tab, job, url):
+    def _settle(self, tab, job, started):
+        """The loaded page, after any sign-in. None: open the URL again (another tab's
+        sign-in finished after this navigation started)."""
         page = self._probe(tab, job)
-        if not is_login_url(page["url"]):
+        if page.get("ct") == "application/pdf" or not is_login_url(page["url"]):
             return page
         # A remembered session finishes single sign-on by itself in a second or two.
         if not self._left_login(tab, 6):
-            self._sign_in(tab, url)
+            if self._sign_in(tab, started):
+                return None
         return self._probe(tab, job)
 
     def _left_login(self, tab, seconds):
@@ -260,24 +291,30 @@ class Fetcher:
                 return True
         return False
 
-    def _sign_in(self, tab, url):
+    def _sign_in(self, tab, started):
+        """Wait for the user to sign in. True: someone signed in since `started`; navigate again."""
         if not self.options.wait_login:
             raise LoginRequired("WashU sign-in page; tab left open: ask the user to sign in, then rerun")
         with self.login_lock:   # one sign-in at a time; it covers every tab
-            if self.signed_in:
-                # Another tab's sign-in finished while this one waited: open the link again.
-                tab.goto(url, self.options.timeout)
-                if not is_login_url(tab.url() or "about:blank"):
-                    return
-            self.notify(f"WashU sign-in needed in Chrome; waiting up to {self.options.login_timeout:g} s")
+            if self.login_failed:
+                raise LoginRequired(self.login_failed)
+            if self.signed_in > started:
+                return True
+            self.signing_in.set()
             try:
-                tab.foreground()
-            except PDFError:
-                pass
-            if not self._left_login(tab, self.options.login_timeout):
-                raise LoginRequired(f"WashU sign-in not finished in {self.options.login_timeout:g} s; "
-                                    "tab left open: ask the user to sign in, then rerun")
-            self.signed_in = time.monotonic()
+                self.notify(f"WashU sign-in needed in Chrome; waiting up to {self.options.login_timeout:g} s")
+                try:
+                    tab.foreground()
+                except PDFError:
+                    pass
+                if not self._left_login(tab, self.options.login_timeout):
+                    self.login_failed = (f"WashU sign-in not finished in {self.options.login_timeout:g} s; "
+                                         "tab left open: ask the user to sign in, then rerun")
+                    raise LoginRequired(self.login_failed)
+                self.signed_in = time.monotonic()
+            finally:
+                self.signing_in.clear()
+        return False
 
 
 class NotRun(PDFError):
@@ -292,7 +329,8 @@ def fetch_all(jobs, fetcher, workdir, parallel, halt=lambda: None):
     with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
         while pending or running:
             stopped = stopped or halt()
-            while not stopped and len(running) < max(1, parallel):
+            signing_in = getattr(fetcher, "signing_in", None)
+            while not stopped and len(running) < max(1, parallel) and not (signing_in and signing_in.is_set()):
                 job = next((j for j in pending if j.group not in busy), None)
                 if not job:
                     break
@@ -323,7 +361,7 @@ class Saver:
     def prepare(self, key, library_id=None, url=None, fetch=True):
         """A Job, or a finished result (skipped, or an earlier import confirmed). With fetch,
         the job has the URLs to open, and a PDF fetched by an earlier run if one is waiting."""
-        job = Job(key, library_id)
+        job = Job(key, library_id, explicit=bool(url))
         job.item = self.bridge.get(job.ref)
         if (job.item.get("deleted") or job.item.get("parentItem")
                 or job.item.get("itemType") in {None, "attachment", "note", "annotation"}):
@@ -340,13 +378,13 @@ class Saver:
             return job
         if url:
             job.urls = [checked_url(url)]
-        else:
-            if job.doi.lower().startswith(SCRIPT_RESISTANT):
-                raise PDFError(f"ScienceDirect blocks script-driven tabs; use the click flow "
-                               f"(references/pdf-downloads.md). DOI {job.doi}")
-            job.urls = candidates(job.doi, job.item.get("url", ""))
-            if not job.urls:
-                raise PDFError("the item has no DOI or URL; pass --open URL")
+            return job   # a PDF kept from an earlier run may be the wrong one: fetch this URL
+        if job.doi.lower().startswith(SCRIPT_RESISTANT):
+            raise PDFError(f"ScienceDirect blocks script-driven tabs; use the click flow "
+                           f"(references/pdf-downloads.md). DOI {job.doi}")
+        job.urls = candidates(job.doi, job.item.get("url", ""))
+        if not job.urls:
+            raise PDFError("the item has no DOI or URL; pass --open URL")
         cached = self.pending_path(job)
         if cached.exists():
             try:
@@ -359,12 +397,23 @@ class Saver:
     def pending_path(self, job):
         return CACHE / "pending" / f"{job.name}.pdf"
 
+    def keep(self, job, path):
+        """Keep a fetched PDF for the next run (the batch stopped before attaching it)."""
+        kept = self.pending_path(job)
+        if Path(path) != kept:
+            kept.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            shutil.copyfile(path, kept)
+        return kept
+
     def finish(self, job, path, via=None, *, source=None, delete_source=False):
-        """Check the PDF and attach it (or keep it, without --attach). Returns a result."""
+        """Check the PDF and attach it (or keep it, without --attach). Returns a result.
+
+        source: the user's own file the PDF was copied from (--file, --from-downloads); it is
+        deleted with delete_source, and only if unchanged since it was copied."""
         result = {"key": job.key, "status": "ok", "bytes": path.stat().st_size}
         if via and shown(via) not in {shown(u) for u in job.urls}:
             result["via"] = urlsplit(shown(via)).hostname   # the PDF came from a link on this site
-        pdf_digest(path, self.options.max_bytes)
+        digest = pdf_digest(path, self.options.max_bytes)
         if self.options.title_check:
             ok, note = identity_check(job.item, path)
             result["check"] = note
@@ -372,73 +421,110 @@ class Saver:
                 raise PDFError(f"PDF does not look like this item ({note}); not attached")
         if self.options.out:
             self.options.out.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, self.options.out / f"{job.key}.pdf")
-            result["path"] = str(self.options.out / f"{job.key}.pdf")
+            target = self.options.out / f"{job.key}.pdf"
+            if not (target.exists() and target.samefile(path)):
+                shutil.copyfile(path, target)
+            result["path"] = str(target)
         if not self.options.attach:
             if not self.options.out:
-                kept = self.pending_path(job)
-                if path != kept:
-                    kept.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    shutil.copyfile(path, kept)
-                result["path"] = str(kept)
+                result["path"] = str(self.keep(job, path))
             return result
-        cached = self.pending_path(job)
-        if source is None and path != cached:
-            # Keep the file until Zotero confirms it, so a failed attach needs no new download.
-            cached.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            shutil.copyfile(path, cached)
-            path = cached
-        result["attachment"] = self.attach(job, path)
         if source is None:
-            cached.unlink(missing_ok=True)
+            path = self.keep(job, path)   # until Zotero confirms it: a failed attach needs no new download
+        result["attachment"], note = self.attach(job, path, digest)
+        if note:
+            result["note"] = note
+        if source is None:
+            path.unlink(missing_ok=True)
         elif delete_source:
-            Path(source).unlink(missing_ok=True)
-            result["note"] = "source deleted"
+            source, stamp = source
+            try:
+                if (source.stat().st_size, source.stat().st_mtime_ns) == stamp:
+                    source.unlink()
+                    result["note"] = "source deleted"
+                else:
+                    result["note"] = "source changed meanwhile; not deleted"
+            except OSError as error:
+                result["note"] = f"source not deleted ({error.strerror or error})"
         return result
 
-    def attach(self, job, path):
+    def attach(self, job, path, digest):
+        """Attach under a name unique to these bytes, so a later run can tell this import
+        from any other PDF; then rename it as Zotero names files. (key, note)."""
         item = self.bridge.get(job.ref)   # fresh: the user may have added a PDF meanwhile
         if pdf_children(item) and not self.options.add:
             raise PDFError("a PDF was attached meanwhile; not adding another (use --add)")
-        before = [c["key"] for c in item.get("children", [])]
-        self.log.set(job.name, {"ref": job.ref, "before": before,
-                                "sent": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        name = f"{job.key}-{digest[:12]}.pdf"
+        upload = CACHE / "outbox" / name
+        upload.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        shutil.copyfile(path, upload)
+        entry = {"ref": job.ref, "before": [c["key"] for c in item.get("children", [])], "filename": name,
+                 "sent": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        self.log.set(job.name, entry)
         try:
-            key = self.bridge.attach(job.ref, path)
-        except PDFError as error:
-            message = str(error).lower()
-            timed_out = any(t in message for t in ("timed out", "unavailable", "unknown"))
             try:
-                new = self._new_pdfs(job, before)
-            except PDFError as lookup:
-                raise UncertainImport("Zotero stopped answering during the import; do not retry until "
-                                      f"`zb get --key {job.key} --children` shows whether it arrived") from lookup
-            if len(new) == 1:
-                key = new[0]
-            elif not new and not timed_out:
-                self.log.clear(job.name)   # Zotero refused the file: nothing was imported
-                raise
-            else:
-                raise UncertainImport(f"import outcome is uncertain ({error}); check `zb get --key {job.key} "
-                                      "--children`, then rerun with --retry-uncertain if no PDF arrived") from error
-        if key not in {c["key"] for c in pdf_children(self.bridge.get(job.ref))}:
-            raise UncertainImport(f"Zotero answered {key} but it is not under the item; inspect it before rerunning")
-        self.log.clear(job.name)
-        return key
+                key = self.bridge.attach(job.ref, upload)
+            except PDFError as error:
+                message = str(error).lower()
+                timed_out = any(t in message for t in ("timed out", "unavailable", "unknown"))
+                try:
+                    found = self._ours(job, entry)
+                except PDFError as lookup:
+                    raise UncertainImport("Zotero stopped answering during the import; do not retry until "
+                                          f"`zb get --key {job.key} --children` shows whether it arrived") from lookup
+                if found:
+                    key = found
+                elif not timed_out:
+                    self.log.clear(job.name)   # Zotero refused the file: nothing was imported
+                    raise
+                else:
+                    raise UncertainImport(f"import outcome is uncertain ({error}); check `zb get --key {job.key} "
+                                          "--children`, then rerun with --retry-uncertain if no PDF arrived") from error
+            self.log.set(job.name, {**entry, "key": key})
+            try:
+                confirmed = key in {c["key"] for c in pdf_children(self.bridge.get(job.ref))}
+            except PDFError as error:
+                raise UncertainImport(f"Zotero answered {key} but could not confirm it; rerun once Zotero "
+                                      "answers") from error
+            if not confirmed:
+                raise UncertainImport(f"Zotero answered {key} but it is not under the item; inspect it before rerunning")
+            self.log.clear(job.name)
+        finally:
+            upload.unlink(missing_ok=True)
+        return key, self._rename(job, key)
 
-    def _new_pdfs(self, job, before):
-        return [c["key"] for c in pdf_children(self.bridge.get(job.ref)) if c["key"] not in before]
+    def _rename(self, job, key):
+        """Name the file from the item's metadata, as Zotero does. A note if that failed."""
+        ref = {**job.ref, "key": key}
+        try:
+            entries = self.bridge.call("attachments.rename", {"items": [ref]}) or []
+        except PDFError as error:
+            return f"file not renamed ({str(error)[:80]})"
+        failed = [e for e in (entries if isinstance(entries, list) else entries.get("results", []))
+                  if e.get("status") == "failed"]
+        return f"file not renamed ({failed[0].get('reason', 'failed')})" if failed else None
+
+    def _ours(self, job, entry):
+        """The attachment this import created, if it is under the item: the key Zotero
+        answered, else the one new PDF with the import's unique file name."""
+        children = pdf_children(self.bridge.get(job.ref))
+        if entry.get("key") in {c["key"] for c in children}:
+            return entry["key"]
+        new = [c["key"] for c in children if c["key"] not in entry.get("before", [])
+               and c.get("filename") == entry.get("filename")]
+        return new[0] if len(new) == 1 else None
 
     def reconcile(self, job, earlier, retry=False):
-        """An import sent by an earlier run was never confirmed. Exactly one new PDF since
-        then: that was it. None: only --retry-uncertain sends it again."""
-        new = self._new_pdfs(job, earlier.get("before", []))
-        if len(new) == 1:
+        """An import sent by an earlier run was never confirmed. If it arrived, it is
+        confirmed now. If not, only --retry-uncertain sends it again (the entry stays
+        until the new import replaces it)."""
+        found = self._ours(job, earlier)
+        if found:
             self.log.clear(job.name)
-            return new[0]
-        if not new and retry:
-            self.log.clear(job.name)
+            self.pending_path(job).unlink(missing_ok=True)
+            return found
+        if retry:
             return None
-        raise UncertainImport(f"an import sent at {earlier.get('sent', '?')} was never confirmed "
-                              f"({len(new)} new PDFs since); check `zb get --key {job.key} --children`, "
-                              "then rerun with --retry-uncertain if no PDF arrived")
+        raise UncertainImport(f"an import sent at {earlier.get('sent', '?')} was never confirmed; check "
+                              f"`zb get --key {job.key} --children`, then rerun with --retry-uncertain "
+                              "if no PDF arrived")
