@@ -14,9 +14,9 @@ async function selection(pane) {
     logError: error => { throw error; }
   }});
   vm.runInContext(source, context);
-  const endpoint = vm.runInContext('new (createBridge("test").Endpoint)()', context);
+  const endpoint = vm.runInContext('new (createBridge("test", undefined, "test-token").Endpoint)()', context);
   const [status, , body] = await endpoint.init({
-    method: 'POST', headers: { 'x-codex-zotero-token': '__CODEX_BRIDGE_TOKEN__' },
+    method: 'POST', headers: { 'x-codex-zotero-token': 'test-token' },
     data: { action: 'selection.get', input: {} }
   });
   assert.equal(status, 200);

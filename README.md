@@ -16,8 +16,8 @@ Zotero Desktop without UI automation. The repository contains:
 
 Every request requires a random token in `X-Codex-Zotero-Token`. The token is
 stored outside this repository at `~/.codex/zotero-bridge-token` with owner-only
-permissions and injected into the XPI at build time. The source tree contains
-only the `__CODEX_BRIDGE_TOKEN__` placeholder.
+permissions. The published plugin reads that file at startup. Local development
+builds embed the token and must be kept private.
 
 The endpoint does not execute arbitrary JavaScript and does not expose a
 permanent-delete operation. Zotero's own server also rejects non-local Host
@@ -46,6 +46,21 @@ an XPI named `zotero-codex-bridge-<version>.xpi` that carries this plugin's own
 ID, and refuses downgrades. Because anyone holding the token can now install a
 new build of the plugin, the token is effectively permission to run code in
 Zotero; keep it owner-only.
+
+## Zotero updates
+
+Install the XPI from [GitHub Releases](https://github.com/juandodyk/zotero-codex-bridge/releases)
+to use Zotero's built-in updater. Before the first install, create the token
+file if it does not already exist.
+
+```bash
+mkdir -p ~/.codex
+(umask 077; set -o noclobber; openssl rand -hex 32 > ~/.codex/zotero-bridge-token)
+```
+
+To publish a release, bump `manifest.json` and run `./scripts/build.sh --release`.
+Upload the XPI from `build/release/` to the matching `v<version>` GitHub release,
+then update `updates.json` with the version, download URL, and XPI SHA-256.
 
 ## Install the skill
 

@@ -17,8 +17,27 @@ function install() {
 
 async function startup({ id, version, rootURI }) {
 	zcbLog(`starting ${version}`);
-	ZoteroCodexBridge = createBridge(version, id);
+	let token;
+	try {
+		token = await loadBridgeToken();
+	}
+	catch {
+		zcbLog("bridge disabled: expected a 64-character hexadecimal token at ~/.codex/zotero-bridge-token");
+		return;
+	}
+	ZoteroCodexBridge = createBridge(version, id, token);
 	Zotero.Server.Endpoints[ZCB_ENDPOINT] = ZoteroCodexBridge.Endpoint;
+}
+
+async function loadBridgeToken() {
+	const validToken = /^[a-f0-9]{64}$/i;
+	if (validToken.test(ZCB_TOKEN)) return ZCB_TOKEN;
+
+	let home = Services.dirsvc.get("Home", Components.interfaces.nsIFile).path;
+	let tokenPath = PathUtils.join(home, ".codex", "zotero-bridge-token");
+	let token = (await IOUtils.readUTF8(tokenPath)).trim();
+	if (!validToken.test(token)) throw new Error("Invalid bridge token");
+	return token;
 }
 
 function shutdown() {
@@ -33,7 +52,7 @@ function uninstall() {
 	zcbLog("uninstalled");
 }
 
-function createBridge(version, addonID) {
+function createBridge(version, addonID, bridgeToken) {
 	function jsonResponse(status, body) {
 		return [status, "application/json", JSON.stringify(body)];
 	}
@@ -1004,7 +1023,7 @@ function createBridge(version, addonID) {
 
 		async init(request) {
 			let token = request.headers["x-codex-zotero-token"];
-			if (!token || token !== ZCB_TOKEN) {
+			if (!token || token !== bridgeToken) {
 				return errorResponse(401, "unauthorized", "Missing or invalid bridge token");
 			}
 

@@ -7,9 +7,8 @@ without UI automation, and download paywalled PDFs through WashU library access.
 
 - **Zotero plugin** (`bootstrap.js`, `manifest.json`): serves
   `http://127.0.0.1:23119/codex/v1`. Every request needs the token from
-  `~/.codex/zotero-bridge-token` (owner-only, outside the repo; `build.sh`
-  injects it into the XPI in place of `__CODEX_BRIDGE_TOKEN__`). Actions are
-  listed in `docs/API.md`.
+  `~/.codex/zotero-bridge-token` (owner-only, outside the repo). The published
+  plugin reads it at startup. Actions are listed in `docs/API.md`.
 - **Agent skill** `zotero-direct` (`skill/`): `SKILL.md`, the bridge CLI
   `zotero_bridge.py` (`zb`), and the PDF saver `zotero_tab_pdf.py` (`ztab`) with
   its modules in `zotero_pdf/`. `ztab` fetches PDFs for many items in one call
@@ -25,7 +24,8 @@ without UI automation, and download paywalled PDFs through WashU library access.
 
 - Edit the repo, then run `scripts/install-skill.sh`. Never edit the installed
   copies: the next install overwrites them.
-- Never commit the token or put it in the source.
+- Never commit the token or publish a local build. Use `build.sh --release`
+  to package an XPI for GitHub Releases without embedding the token.
 - After changing the plugin, bump `manifest.json`'s version before
   `deploy.sh` (it refuses downgrades and same-version installs without
   `--allow-same-version`).

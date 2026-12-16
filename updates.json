@@ -1,7 +1,19 @@
 {
   "addons": {
     "zotero-codex-bridge@juandodyk.local": {
-      "updates": []
+      "updates": [
+        {
+          "version": "0.4.3",
+          "update_link": "https://github.com/juandodyk/zotero-codex-bridge/releases/download/v0.4.3/zotero-codex-bridge-0.4.3.xpi",
+          "update_hash": "sha256:860cc6b624275c434a79af14b8ff0d8188476d14d0e5b116c5b74ff5e5fca5ab",
+          "applications": {
+            "zotero": {
+              "strict_min_version": "9.0",
+              "strict_max_version": "10.0.*"
+            }
+          }
+        }
+      ]
     }
   }
 }

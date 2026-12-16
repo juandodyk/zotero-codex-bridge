@@ -59,10 +59,10 @@ function bridge({ searchIDs = [], fieldIDs = [], collections = [] } = {}) {
     logError: () => {}
   }});
   vm.runInContext(source, context);
-  let endpoint = vm.runInContext('new (createBridge("test").Endpoint)()', context);
+  let endpoint = vm.runInContext('new (createBridge("test", undefined, "test-token").Endpoint)()', context);
   async function call(action, input) {
     let [, , body] = await endpoint.init({
-      method: 'POST', headers: { 'x-codex-zotero-token': '__CODEX_BRIDGE_TOKEN__' },
+      method: 'POST', headers: { 'x-codex-zotero-token': 'test-token' },
       data: { action, input }
     });
     return JSON.parse(body);

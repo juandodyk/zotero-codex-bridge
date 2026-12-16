@@ -33,10 +33,10 @@ function bridge({ addon = { id: OWN_ID, version: '0.2.4' }, exists = true } = {}
     Services: { vc: { compare } }
   });
   vm.runInContext(source, context);
-  let endpoint = vm.runInContext(`new (createBridge("0.2.3", "${OWN_ID}").Endpoint)()`, context);
+  let endpoint = vm.runInContext(`new (createBridge("0.2.3", "${OWN_ID}", "test-token").Endpoint)()`, context);
   async function call(input) {
     let [, , body] = await endpoint.init({
-      method: 'POST', headers: { 'x-codex-zotero-token': '__CODEX_BRIDGE_TOKEN__' },
+      method: 'POST', headers: { 'x-codex-zotero-token': 'test-token' },
       data: { action: 'bridge.update', input }
     });
     await new Promise(resolve => setImmediate(resolve));
