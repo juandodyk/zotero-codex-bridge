@@ -3,9 +3,9 @@
     "zotero-codex-bridge@juandodyk.local": {
       "updates": [
         {
-          "version": "0.4.3",
-          "update_link": "https://github.com/juandodyk/zotero-codex-bridge/releases/download/v0.4.3/zotero-codex-bridge-0.4.3.xpi",
-          "update_hash": "sha256:860cc6b624275c434a79af14b8ff0d8188476d14d0e5b116c5b74ff5e5fca5ab",
+          "version": "0.4.4",
+          "update_link": "https://github.com/juandodyk/zotero-codex-bridge/releases/download/v0.4.4/zotero-codex-bridge-0.4.4.xpi",
+          "update_hash": "sha256:175296eeb49f25ddfb9b9725fd39737517498481263d28804c72d8b15bd60495",
           "applications": {
             "zotero": {
               "strict_min_version": "9.0",

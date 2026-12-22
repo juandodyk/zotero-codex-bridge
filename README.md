@@ -12,6 +12,17 @@ Zotero Desktop without UI automation. The repository contains:
 - a publisher-PDF saver that uses Chrome's institutional access and attaches
   files through the bridge.
 
+## Reader sidebar: comments only
+
+The plugin also hides annotations without a comment from the reader's left
+panel; highlights stay on the page, and the selected annotation is always
+listed so it can be commented on. The speech-bubble button in the reader
+toolbar turns this on or off for all documents (on by default, remembered in
+`extensions.zotero-codex-bridge.commentsOnly`). After an in-place plugin
+upgrade, the button is missing from open documents until they are reopened.
+The rule depends on Zotero's internal class names: see `ZCB_COMMENTS_CSS` in
+`bootstrap.js` if a Zotero update breaks it.
+
 ## Security model
 
 Every request requires a random token in `X-Codex-Zotero-Token`. The token is

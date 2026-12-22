@@ -1,4 +1,5 @@
 var ZoteroCodexBridge;
+var ZCBCommentsFilter;
 
 const ZCB_ENDPOINT = "/codex/v1";
 const ZCB_TOKEN = "__CODEX_BRIDGE_TOKEN__";
@@ -6,6 +7,11 @@ const ZCB_DATA_TYPES = ["collection", "item"];
 const ZCB_LOAD_TIMEOUT_MS = 20000;
 const ZCB_XPI_NAME = /^zotero-codex-bridge-[\w.-]+\.xpi$/;
 const ZCB_NOTE_PREVIEW = 300;
+const ZCB_COMMENTS_PREF = "extensions.zotero-codex-bridge.commentsOnly";
+const ZCB_COMMENTS_BUTTON = "zcb-comments-only";
+// The selected annotation stays visible so that a comment can be added to it.
+const ZCB_COMMENTS_CSS = "#annotationsView .annotation:not(.selected):not(:has(.comment))"
+	+ " { display: none !important; }";
 
 function zcbLog(message) {
 	Zotero.debug("Zotero Codex Bridge: " + message);
@@ -17,6 +23,13 @@ function install() {
 
 async function startup({ id, version, rootURI }) {
 	zcbLog(`starting ${version}`);
+	try {
+		ZCBCommentsFilter = createCommentsFilter(id);
+		ZCBCommentsFilter.start();
+	}
+	catch (error) {
+		zcbLog(`comments filter failed to start: ${error}`);
+	}
 	let token;
 	try {
 		token = await loadBridgeToken();
@@ -41,6 +54,13 @@ async function loadBridgeToken() {
 }
 
 function shutdown() {
+	try {
+		ZCBCommentsFilter?.stop();
+	}
+	catch (error) {
+		zcbLog(`comments filter failed to stop: ${error}`);
+	}
+	ZCBCommentsFilter = undefined;
 	if (Zotero.Server.Endpoints[ZCB_ENDPOINT] === ZoteroCodexBridge?.Endpoint) {
 		delete Zotero.Server.Endpoints[ZCB_ENDPOINT];
 	}
@@ -50,6 +70,79 @@ function shutdown() {
 
 function uninstall() {
 	zcbLog("uninstalled");
+}
+
+// Reader sidebar: list only annotations that have a comment, with a toolbar toggle.
+function createCommentsFilter(addonID) {
+	let sheets = Components.classes["@mozilla.org/content/style-sheet-service;1"]
+		.getService(Components.interfaces.nsIStyleSheetService);
+	let uri = Services.io.newURI("data:text/css;charset=utf-8," + encodeURIComponent(ZCB_COMMENTS_CSS));
+
+	function isOn() {
+		return Zotero.Prefs.get(ZCB_COMMENTS_PREF, true) ?? true;
+	}
+
+	function setSheet(on) {
+		let registered = sheets.sheetRegistered(uri, sheets.USER_SHEET);
+		if (on && !registered) sheets.loadAndRegisterSheet(uri, sheets.USER_SHEET);
+		if (!on && registered) sheets.unregisterSheet(uri, sheets.USER_SHEET);
+	}
+
+	function buttons() {
+		return Zotero.Reader._readers.flatMap((reader) => {
+			try {
+				return [...reader._iframeWindow.document.querySelectorAll(`.${ZCB_COMMENTS_BUTTON}`)];
+			}
+			catch {
+				return []; // reader still loading or already closed
+			}
+		});
+	}
+
+	function paint(button) {
+		let on = isOn();
+		button.classList.toggle("active", on);
+		button.setAttribute("aria-pressed", String(on));
+		button.title = on
+			? "Sidebar shows only annotations with comments (click to show all)"
+			: "Sidebar shows all annotations (click to show only those with comments)";
+	}
+
+	function toggle() {
+		Zotero.Prefs.set(ZCB_COMMENTS_PREF, !isOn(), true);
+		setSheet(isOn());
+		buttons().forEach(paint);
+	}
+
+	function renderToolbar({ doc, append }) {
+		let button = doc.createElement("button");
+		button.className = `toolbar-button ${ZCB_COMMENTS_BUTTON}`;
+		button.tabIndex = -1;
+		let svgNS = "http://www.w3.org/2000/svg";
+		let svg = doc.createElementNS(svgNS, "svg");
+		for (let [name, value] of Object.entries({
+			width: 20, height: 20, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor"
+		})) svg.setAttribute(name, value);
+		let path = doc.createElementNS(svgNS, "path");
+		path.setAttribute("d", "M3.5 4.5h13v9h-7l-3 3v-3h-3zM6.5 7.5h7M6.5 10.5h5");
+		svg.append(path);
+		button.append(svg);
+		paint(button);
+		button.addEventListener("click", toggle);
+		append(button);
+	}
+
+	return {
+		start() {
+			setSheet(isOn());
+			Zotero.Reader.registerEventListener("renderToolbar", renderToolbar, addonID);
+		},
+		stop() {
+			Zotero.Reader.unregisterEventListener("renderToolbar", renderToolbar);
+			setSheet(false);
+			buttons().forEach(button => button.remove());
+		}
+	};
 }
 
 function createBridge(version, addonID, bridgeToken) {
