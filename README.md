@@ -170,8 +170,8 @@ the publisher's known PDF address (`skill/scripts/zotero_pdf/publishers.json`) o
 the DOI's page through the WashU proxy in a background tab, follows the page's
 own PDF link, and saves the PDF from the tab or from Chrome's download. It checks
 the PDF against the item, then attaches it. Up to three tabs run at once, one
-per publisher. On a WashU sign-in page it brings that tab forward and waits for
-you. Cookies and credentials stay in Chrome.
+per publisher. When a WashU sign-in page asks you for something, it brings that
+tab forward and waits for you. Cookies and credentials stay in Chrome.
 
 Each PDF is sent under a name unique to its bytes and recorded in
 `~/.cache/zotero-codex-bridge/imports.json` first, so a run interrupted mid-import

@@ -22,9 +22,10 @@ from urllib.parse import urlsplit
 from .chrome_tabs import BrowseError, ChromeTab
 from .downloads import ChromeDownloads
 from .identity import check as identity_check
-from .model import (LoginRequired, PDFError, StopBatch, UncertainImport, Verification, checked_url,
+from .model import (LoginRequired, PDFError, SignOnStalled, StopBatch, UncertainImport, Verification, checked_url,
                     normalize_doi)
-from .proxy import PROXY_LOGIN, is_login_url, is_proxied, proxify, unproxify, via_proxy
+from .proxy import (PROXY_LOGIN, is_handoff_url, is_login_url, is_proxied, is_proxy_page, proxify, unproxify,
+                    via_proxy)
 from .publishers import SCRIPT_RESISTANT, candidates, group, resolve
 from .state import pdf_digest
 
@@ -33,6 +34,8 @@ CACHE = Path.home() / ".cache" / "zotero-codex-bridge"
 VERIFICATION = re.compile(r"verify (?:that )?you are (?:a )?human|are you a robot|captcha|security verification"
                           r"|unusual traffic|checking your browser|just a moment\.\.\.", re.I)
 EMPTY = {"about:blank", "chrome://newtab/", ""}
+SIGN_ON_GRACE = 6    # seconds: a remembered session passes the sign-in pages by itself in less
+SIGN_ON_LIMIT = 20   # seconds a sign-on page that asks the user for nothing gets to move on
 
 
 def bare(url):
@@ -53,6 +56,12 @@ def where_shown(url):
     if not url:
         return "nothing"
     return shown(url) + (" (through the WashU proxy)" if is_proxied(url) or is_login_url(url) else "")
+
+
+def asks_user(page):
+    """Whether a sign-on page has something for a person to do. The proxy's own pages forward by
+    themselves (with a "click here" button in case they don't), so there only a text field counts."""
+    return bool(page.get("field") if is_proxy_page(page["url"]) else page.get("control"))
 
 
 class Bridge:
@@ -162,13 +171,11 @@ class Fetcher:
                 try:
                     path, where = self._follow(tab, job, via_proxy(url) if self.options.proxy else url,
                                                workdir, seen, paywall, missed)
-                except BrowseError as error:   # e.g. Chrome refused the navigation: try the next URL
+                except (BrowseError, SignOnStalled) as error:   # e.g. Chrome refused the navigation: try the next URL
                     refused = error
                     continue
                 if path:
                     return path, where
-            if refused and not where:
-                raise refused
             if paywall:
                 raise PDFError(f"no access: {shown(paywall[-1])} offers to sell the article "
                                "(WashU lacks it there; try JSTOR)")
@@ -176,6 +183,8 @@ class Fetcher:
                 raise PDFError(f"{shown(missed[-1])} started a Chrome download that never appeared in Chrome's "
                                "download record; it may be in ~/Downloads (`--download-match "
                                f"{job.doi or 'TEXT'}`), else rerun. Not evidence of missing access")
+            if refused and (not where or isinstance(refused, SignOnStalled)):
+                raise refused
             raise PDFError(f"not a PDF; ended on {where_shown(where)}, a page with no PDF this tool could get "
                            "(no subscription, or a PDF link it does not know): look at the page before "
                            "concluding, then try JSTOR")
@@ -198,8 +207,8 @@ class Fetcher:
                 continue
             seen.add(nofragment(url))
             opened += 1
-            page = None
-            while page is None:   # again once if another tab's sign-in finished meanwhile
+            page, stalled = None, False
+            while page is None:   # again if another tab's sign-in finished meanwhile, or once if sign-on stalled
                 started = time.monotonic()
                 baseline = self._baseline()
                 result = tab.goto(url, self.options.timeout)
@@ -212,7 +221,12 @@ class Fetcher:
                 elif result.get("challenge"):
                     raise Verification(f"verification page at {shown(result.get('url') or url)}; "
                                        "tab left open: hand it to the user")
-                page = self._settle(tab, job, started)
+                try:
+                    page = self._settle(tab, job, started, url)
+                except SignOnStalled:
+                    if stalled:
+                        raise
+                    stalled = True
             where = page["url"]
             seen.add(nofragment(where))
             if page.get("ct") == "application/pdf":
@@ -284,24 +298,56 @@ class Fetcher:
                 raise PDFError("the page did not finish loading")
             time.sleep(0.3)
 
-    def _settle(self, tab, job, started):
+    def _settle(self, tab, job, started, url):
         """The loaded page, after any sign-in. None: open the URL again (another tab's
         sign-in finished after this navigation started)."""
         page = self._probe(tab, job)
         if page.get("ct") == "application/pdf" or not is_login_url(page["url"]):
             return page
-        # A remembered session finishes single sign-on by itself in a second or two.
-        if not self._left_login(tab, 6):
+        if self._needs_user(tab, job, url):
             if self._sign_in(tab, started):
                 return None
+            if self._needs_user(tab, job, url):
+                raise SignOnStalled(f"WashU sign-on came back to {shown(tab.url())} after a sign-in (tried twice)")
         return self._probe(tab, job)
 
-    def _left_login(self, tab, seconds):
+    def _needs_user(self, tab, job, url):
+        """Let single sign-on pass by itself. False: it reached the publisher. True: a page is
+        waiting for the user. SignOnStalled: it stopped where nobody has anything to do."""
+        start, page, blank = time.monotonic(), None, 0
+        while True:
+            time.sleep(1)
+            try:
+                now = tab.probe(job.doi)
+            except BrowseError:
+                now = None   # between pages
+            if now and now["url"] not in EMPTY:
+                page = now
+                if page.get("ct") == "application/pdf" or not is_login_url(page["url"]):
+                    return False
+                # An empty document has nothing that could move it on: don't wait for it.
+                blank = blank + 1 if (page.get("blank") and page.get("ready") == "complete"
+                                      and is_proxy_page(page["url"])) else 0
+                if blank == 2:
+                    raise SignOnStalled(
+                        f"the WashU proxy sent an empty page for {urlsplit(unproxify(url)).hostname} (tried twice), "
+                        "as it does for sites it does not cover; no sign-in is needed. Try JSTOR, or --direct if "
+                        "the article is open access")
+                if time.monotonic() - start >= SIGN_ON_GRACE and asks_user(page):
+                    return True
+            if time.monotonic() - start >= SIGN_ON_LIMIT:
+                where = f"{shown(page['url'])} ({page.get('title') or 'no title'})" if page else "an unreadable page"
+                raise SignOnStalled(f"WashU sign-on stopped at {where}, which asks for nothing (tried twice); "
+                                    "rerun this paper later")
+
+    def _signed_in(self, tab, seconds):
+        """Whether the user finished signing in: the tab left the sign-in pages, or reached the
+        proxy's hand-off page (which may lead nowhere, but not for lack of a sign-in)."""
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             time.sleep(1)
             current = tab.url()
-            if current and current not in EMPTY and not is_login_url(current):
+            if current and current not in EMPTY and (not is_login_url(current) or is_handoff_url(current)):
                 return True
         return False
 
@@ -321,7 +367,7 @@ class Fetcher:
                     tab.foreground()
                 except PDFError:
                     pass
-                if not self._left_login(tab, self.options.login_timeout):
+                if not self._signed_in(tab, self.options.login_timeout):
                     self.login_failed = (f"WashU sign-in not finished in {self.options.login_timeout:g} s; "
                                          "tab left open: ask the user to sign in, then rerun")
                     raise LoginRequired(self.login_failed)

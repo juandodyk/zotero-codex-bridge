@@ -1,4 +1,4 @@
-"""WashU EZproxy URLs: routing through the proxy and recognizing sign-in pages."""
+"""WashU EZproxy URLs: routing through the proxy and recognizing the pages of single sign-on."""
 import re
 from urllib.parse import urlsplit, urlunsplit
 
@@ -24,6 +24,12 @@ def proxy_suffix(url, suffix=WASHU_SUFFIX):
     return None
 
 
+def is_proxy_page(url, suffix=WASHU_SUFFIX):
+    """One of the proxy's own pages (libproxy..., login.libproxy...), not a publisher's page behind it."""
+    host, found = (urlsplit(url).hostname or "").lower(), proxy_suffix(url, suffix)
+    return bool(found) and host in {found[1:], "login" + found}
+
+
 def proxify(url, suffix=WASHU_SUFFIX):
     """Rewrite the host as the WashU proxy does: escape '-' first, then replace '.'; never twice."""
     checked_url(url)
@@ -44,7 +50,7 @@ def unproxify(url, suffix=WASHU_SUFFIX):
         url = url[len(PROXY_LOGIN):]
     found = proxy_suffix(url, suffix)
     parts = urlsplit(url)
-    if not found or parts.hostname == found[1:]:
+    if not found or is_proxy_page(url, suffix):
         return url
     host = parts.hostname[:-len(found)]
     # A literal hyphen is represented by two hyphens; a separator by one.
@@ -59,18 +65,24 @@ def via_proxy(url):
 
 
 def is_proxied(url):
-    return bool(proxy_suffix(url)) and (urlsplit(url).hostname or "") not in {WASHU_SUFFIX[1:], LEGACY_SUFFIX[1:]}
+    return bool(proxy_suffix(url)) and not is_proxy_page(url)
+
+
+def is_handoff_url(url):
+    """The proxy's /connect page, which it opens only after the sign-in succeeded."""
+    return is_proxy_page(url) and urlsplit(url).path == "/connect"
 
 
 def is_login_url(url, suffix=WASHU_SUFFIX):
+    """A page of the sign-on route: identity providers and the proxy's own pages. Most pass by
+    themselves, so this does not mean that the user has something to do (see saver.asks_user)."""
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     if host in {"login.microsoftonline.com", "login.live.com", "sts.wustl.edu", "sts.washu.edu"}:
         return True
     if host.endswith((".duosecurity.com", ".duofederal.com")):
         return True
-    found = proxy_suffix(url, suffix)
-    if found and (host == found[1:] or host == "login" + found):
+    if is_proxy_page(url, suffix):
         return True
     return bool(re.search(r"(?:^|[./_-])(?:login|signin|sign-in|adfs|saml2?|shibboleth|idp)(?:$|[./_-])",
                           host + parts.path, re.I))

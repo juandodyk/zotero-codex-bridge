@@ -48,7 +48,13 @@ item without a DOI or a wrong DOI; the item's DOI is then ignored), `--direct`
 - **`... started a Chrome download that never appeared in Chrome's download
   record`**: the PDF probably downloaded; access is fine. Attach it with
   `--download-match <DOI>` or rerun.
-- **WashU sign-in**: the tool brings the sign-in tab forward, notifies the user and
+- **`the WashU proxy sent an empty page for <host>`**: the proxy does not cover that
+  site (it answers this way for any site it doesn't know, e.g. `journals.aom.org`).
+  Nobody has to sign in. Try JSTOR as above, or `--direct` if the article is open access.
+- **`WashU sign-on stopped at ...`**: sign-on hung twice on a page with nothing to
+  fill in. Only that paper failed: rerun it.
+- **WashU sign-in**: only when a page asks for something (sign-in form, account
+  choice, Duo), the tool brings that tab forward, notifies the user and
   waits up to five minutes (`--login-timeout`), then goes on. If it times out
   (`exit 3`, tab left open), ask the user to finish SSO and Duo, then rerun the same
   command. Never enter credentials.

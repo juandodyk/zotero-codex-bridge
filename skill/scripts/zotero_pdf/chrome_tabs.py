@@ -52,6 +52,17 @@ PROBE = r"""(_, doi) => {
   const out = {ct: document.contentType, url: location.href, title: document.title,
                ready: document.readyState, links: []};
   if (out.ct === 'application/pdf') return out;
+  // For sign-on pages: a visible text field; any visible control outside the footer (whose
+  // links are on Microsoft's pages even when they ask nothing); a document sent with no
+  // content (measured by size, because extensions add elements to the page).
+  const visible = e => { const r = e.getBoundingClientRect();
+    return r.width > 1 && r.height > 1 && e.checkVisibility({visibilityProperty: true}) };
+  const some = css => [...document.querySelectorAll(css)].some(e =>
+    !e.closest('footer, #footer, [role="contentinfo"]') && visible(e));
+  out.field = some('input:not([type]), input[type="text"], input[type="email"], input[type="password"], input[type="tel"], input[type="number"]');
+  out.control = some('input:not([type="hidden"]), button, select, a[href], [role="button"], iframe');
+  out.blank = performance.getEntriesByType('navigation')[0]?.decodedBodySize === 0
+    && !document.scripts.length && !document.forms.length;
   const d = (doi || '').toLowerCase();
   // This DOI and not a longer one (10.1/abc1 is not 10.1/abc10); ".pdf" may follow it.
   const exact = new RegExp(d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![a-z0-9_/-])(?!\\.(?!pdf(?![a-z0-9]))[a-z0-9])');

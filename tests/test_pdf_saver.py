@@ -16,9 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skill" / "scripts"
 import zotero_tab_pdf  # noqa: E402
 from zotero_pdf import identity, saver  # noqa: E402
 from zotero_pdf.downloads import ChromeDownloads  # noqa: E402
-from zotero_pdf.model import LoginRequired, PDFError, UncertainImport, Verification  # noqa: E402
-from zotero_pdf.proxy import (checked_suffix, is_login_url, is_proxied, proxify, proxy_suffix,  # noqa: E402
-                              unproxify, via_proxy)
+from zotero_pdf.model import (LoginRequired, PDFError, SignOnStalled, UncertainImport,  # noqa: E402
+                              Verification)
+from zotero_pdf.proxy import (checked_suffix, is_handoff_url, is_login_url, is_proxied, proxify,  # noqa: E402
+                              proxy_suffix, unproxify, via_proxy)
 from zotero_pdf.publishers import candidates, group, resolve  # noqa: E402
 from zotero_pdf.saver import Fetcher, Job, NotRun, Options, Saver, fetch_all  # noqa: E402
 from zotero_pdf.state import ImportLog  # noqa: E402
@@ -26,6 +27,7 @@ from zotero_pdf.state import ImportLog  # noqa: E402
 PDF = b"%PDF-1.7\nfixture\n%%EOF\n"
 URL = "https://www.publisher-example.org/doi/pdf/10.1234/paper"
 PROXY_URL = "https://www-publisher--example-org.libproxy.washu.edu/doi/pdf/10.1234/paper"
+CONNECT = "https://login.libproxy.washu.edu/connect?session=s1&qurl=https%3a%2f%2fjournals.aom.org%2fdoi%2f1"
 
 
 class TemporaryTest(unittest.TestCase):
@@ -60,13 +62,21 @@ class ProxyTests(unittest.TestCase):
         self.assertFalse(is_proxied("https://libproxy.washu.edu/login?url=x"))
         self.assertFalse(is_proxied(URL))
 
-    def test_sign_in_pages(self):
-        for url in ["https://login.libproxy.washu.edu/login", "https://libproxy.washu.edu/login?url=x",
+    def test_sign_on_pages(self):
+        for url in [CONNECT, "https://login.libproxy.washu.edu/login", "https://libproxy.washu.edu/login?url=x",
                     "https://login.microsoftonline.com/tenant/oauth2", "https://api-1.duosecurity.com/frame",
                     "https://idp.washu.edu/idp/profile/SAML2/Redirect/SSO"]:
             self.assertTrue(is_login_url(url), url)
         self.assertFalse(is_login_url(PROXY_URL))
         self.assertFalse(is_login_url("about:blank"))
+
+    def test_the_proxys_own_pages_are_not_publishers(self):
+        self.assertTrue(is_handoff_url(CONNECT))
+        for url in ["https://libproxy.washu.edu/login?url=x", PROXY_URL,
+                    "https://www-example-org.libproxy.washu.edu/connect", "https://example.org/connect"]:
+            self.assertFalse(is_handoff_url(url), url)
+        self.assertFalse(is_proxied(CONNECT))
+        self.assertEqual(unproxify(CONNECT), CONNECT)
 
 
 class PublisherTests(unittest.TestCase):
@@ -315,31 +325,39 @@ class SaverTests(TemporaryTest):
 
 
 class FakeTab:
-    """Pages by URL: {"ct": ..., "links": [...], ...}; "download" marks a forced download."""
+    """Pages by URL: {"ct": ..., "links": [...], ...}; "download" marks a forced download;
+    "moves_after": n goes on to "then" once the page has been read n times (about n seconds)."""
     def __init__(self, pages, log):
         self.pages, self.log, self.current = pages, log, "about:blank"
         self.closed = self.foregrounded = False
+        self.reads = 0
 
     def goto(self, url, timeout):
         self.log.append(url)
         page = self.pages.get(url, {})
         if page.get("download"):
             return {"aborted": True}
-        self.current = page.get("redirect", url)
+        redirect = page.get("redirect", url)
+        self.current = redirect.pop(0) if isinstance(redirect, list) else redirect   # a list: one per visit
+        self.reads = 0
         return {"url": self.current, "challenge": page.get("challenge")}
 
+    def read(self):
+        page = self.pages.get(self.current, {})
+        self.reads += 1
+        if self.reads > page.get("moves_after", float("inf")):
+            self.current, self.reads = page["then"], 0
+
     def probe(self, doi=""):
+        self.read()
         page = self.pages.get(self.current, {})
         return {"ct": page.get("ct", "text/html"), "url": self.current, "ready": "complete",
                 "links": page.get("links", []), "title": page.get("title", ""), "text": page.get("text", ""),
-                "paywall": page.get("paywall", False)}
+                "paywall": page.get("paywall", False), "field": page.get("field", False),
+                "control": page.get("control", False), "blank": page.get("blank", False)}
 
     def url(self):
-        page = self.pages.get(self.current, {})
-        if page.get("signs_in_after"):
-            page["signs_in_after"] -= 1
-            if not page["signs_in_after"]:
-                self.current = page["then"]
+        self.read()
         return self.current
 
     def save_pdf(self, path):
@@ -362,9 +380,10 @@ class FetcherTests(TemporaryTest):
             tabs.append(FakeTab(pages, opened))
             return tabs[-1]
         options = Options(proxy=False, timeout=1, **options)
-        fetcher = Fetcher(options, downloads, notify=lambda text: None)
+        self.alerts = []
+        fetcher = Fetcher(options, downloads, notify=self.alerts.append)
         job = Job("PARENT01", item={"DOI": "10.1234/paper"}, urls=urls)
-        clock = [0.0]   # sleeping advances a fake clock
+        clock = self.clock = [0.0]   # sleeping advances a fake clock
         with mock.patch("zotero_pdf.saver.ChromeTab.open", side_effect=new_tab), \
                 mock.patch("zotero_pdf.saver.resolve", return_value=None), \
                 mock.patch("zotero_pdf.saver.time.monotonic", side_effect=lambda: clock[0]), \
@@ -428,20 +447,97 @@ class FetcherTests(TemporaryTest):
         error, _, tab = self.fetch({"https://pub.org/a": {"challenge": "cloudflare"}}, ["https://pub.org/a"])
         self.assertIsInstance(error, Verification)
 
+    SSO = "https://login.microsoftonline.com/x"
+
     def test_sign_in_waits_for_the_user_then_continues(self):
-        sso = "https://login.microsoftonline.com/x"
-        pages = {"https://pub.org/a": {"redirect": sso},
-                 sso: {"signs_in_after": 8, "then": "https://pub.org/pdf"},
+        pages = {"https://pub.org/a": {"redirect": self.SSO},
+                 self.SSO: {"control": True, "moves_after": 60, "then": "https://pub.org/pdf"},
                  "https://pub.org/pdf": {"ct": "application/pdf"}}
         (path, via), _, tab = self.fetch(pages, ["https://pub.org/a"])
         self.assertTrue(tab.foregrounded)
+        self.assertEqual(len(self.alerts), 1)
         self.assertEqual(via, "https://pub.org/pdf")
 
     def test_a_failed_sign_in_stops_the_other_tabs_at_once(self):
-        sso = "https://login.microsoftonline.com/x"
-        pages = {"https://pub.org/a": {"redirect": sso}, sso: {}}
-        error, _, _ = self.fetch(pages, ["https://pub.org/a"], login_timeout=5)
+        pages = {"https://pub.org/a": {"redirect": self.SSO}, self.SSO: {"control": True}}
+        error, _, tab = self.fetch(pages, ["https://pub.org/a"], login_timeout=5)
         self.assertIsInstance(error, LoginRequired)
+        self.assertFalse(tab.closed)
+
+    def test_single_sign_on_passes_silently(self):
+        pages = {"https://pub.org/a": {"redirect": self.SSO},
+                 self.SSO: {"control": True, "moves_after": 3, "then": CONNECT},
+                 CONNECT: {"moves_after": 1, "then": "https://pub.org/pdf"},
+                 "https://pub.org/pdf": {"ct": "application/pdf"}}
+        (path, via), opened, tab = self.fetch(pages, ["https://pub.org/a"])
+        self.assertEqual((self.alerts, tab.foregrounded), ([], False))
+        self.assertEqual(opened, ["https://pub.org/a"])
+
+    def test_slow_single_sign_on_that_asks_nothing_does_not_alert(self):
+        pages = {"https://pub.org/a": {"redirect": self.SSO},
+                 self.SSO: {"moves_after": 12, "then": "https://pub.org/pdf"},
+                 "https://pub.org/pdf": {"ct": "application/pdf"}}
+        (path, via), _, tab = self.fetch(pages, ["https://pub.org/a"])
+        self.assertEqual((self.alerts, tab.foregrounded), ([], False))
+
+    def test_a_sign_in_form_that_appears_late_still_alerts(self):
+        form = "https://login.microsoftonline.com/form"
+        pages = {"https://pub.org/a": {"redirect": self.SSO},
+                 self.SSO: {"moves_after": 12, "then": form},
+                 form: {"control": True, "moves_after": 30, "then": "https://pub.org/pdf"},
+                 "https://pub.org/pdf": {"ct": "application/pdf"}}
+        (path, via), _, tab = self.fetch(pages, ["https://pub.org/a"])
+        self.assertEqual((len(self.alerts), tab.foregrounded), (1, True))
+
+    def test_empty_proxy_page_fails_that_paper_fast_without_alert(self):
+        start = "https://libproxy.washu.edu/login?url=https://journals.aom.org/doi/1"
+        pages = {start: {"redirect": [CONNECT, start], "blank": True}, CONNECT: {"blank": True}}
+        error, opened, tab = self.fetch(pages, [start])
+        self.assertIsInstance(error, SignOnStalled)   # not a StopBatch: the other papers go on
+        self.assertNotIsInstance(error, saver.StopBatch)
+        self.assertRegex(str(error), r"empty page for journals\.aom\.org .*does not cover")
+        self.assertEqual((self.alerts, tab.foregrounded, tab.closed), ([], False, True))
+        self.assertEqual(opened, [start, start])
+        self.assertLess(self.clock[0], 10)
+
+    def test_stalled_hand_off_is_retried_once(self):
+        pages = {"https://pub.org/a": {"redirect": [CONNECT, "https://pub.org/pdf"]}, CONNECT: {},
+                 "https://pub.org/pdf": {"ct": "application/pdf"}}
+        (path, via), opened, tab = self.fetch(pages, ["https://pub.org/a"])
+        self.assertEqual(via, "https://pub.org/pdf")
+        self.assertEqual((self.alerts, len(opened)), ([], 2))
+
+    def test_hand_off_that_stays_stalled_says_where(self):
+        # The proxy's pages carry a "click here" button for browsers that don't forward: not a sign-in.
+        pages = {"https://pub.org/a": {"redirect": CONNECT}, CONNECT: {"control": True, "title": "Connecting"}}
+        error, _, tab = self.fetch(pages, ["https://pub.org/a"])
+        self.assertIsInstance(error, SignOnStalled)
+        self.assertIn("stopped at https://login.libproxy.washu.edu/connect (Connecting)", str(error))
+        self.assertNotIn("session", str(error))
+        self.assertEqual((self.alerts, tab.foregrounded), ([], False))
+        self.assertLess(self.clock[0], 60)
+
+    def test_a_password_field_on_the_proxys_own_page_is_a_sign_in(self):
+        page = "https://login.libproxy.washu.edu/login"
+        pages = {"https://pub.org/a": {"redirect": page}, page: {"field": True, "control": True}}
+        error, _, tab = self.fetch(pages, ["https://pub.org/a"], login_timeout=5)
+        self.assertIsInstance(error, LoginRequired)
+        self.assertTrue(tab.foregrounded)
+
+    def test_sign_in_that_ends_at_a_dead_hand_off_is_finished(self):
+        start = "https://libproxy.washu.edu/login?url=https://journals.aom.org/doi/1"
+        pages = {start: {"redirect": [self.SSO, start], "blank": True}, CONNECT: {"blank": True},
+                 self.SSO: {"control": True, "moves_after": 20, "then": CONNECT}}
+        error, _, tab = self.fetch(pages, [start])
+        self.assertIsInstance(error, SignOnStalled)
+        self.assertEqual(len(self.alerts), 1)
+        self.assertLess(self.clock[0], 40)   # not the 300 s sign-in wait
+
+    def test_a_stalled_link_does_not_hide_the_next_url(self):
+        pages = {"https://pub.org/a": {"redirect": CONNECT}, CONNECT: {"blank": True},
+                 "https://doi.org/x": {"ct": "application/pdf"}}
+        (path, via), _, _ = self.fetch(pages, ["https://pub.org/a", "https://doi.org/x"])
+        self.assertEqual(via, "https://doi.org/x")
 
     def test_a_pdf_whose_url_looks_like_a_login_is_still_a_pdf(self):
         pages = {"https://pub.org/files/login.pdf": {"ct": "application/pdf"}}
@@ -449,8 +545,7 @@ class FetcherTests(TemporaryTest):
         self.assertFalse(tab.foregrounded)
 
     def test_sign_in_without_waiting_leaves_the_tab(self):
-        sso = "https://login.microsoftonline.com/x"
-        pages = {"https://pub.org/a": {"redirect": sso}, sso: {}}
+        pages = {"https://pub.org/a": {"redirect": self.SSO}, self.SSO: {"control": True}}
         error, _, tab = self.fetch(pages, ["https://pub.org/a"], wait_login=False)
         self.assertIsInstance(error, LoginRequired)
         self.assertFalse(tab.closed)

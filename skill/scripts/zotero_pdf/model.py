@@ -21,6 +21,10 @@ class LoginRequired(StopBatch):
     """WashU sign-in is pending in a tab that was left open."""
 
 
+class SignOnStalled(PDFError):
+    """Single sign-on stopped at a page that asks the user for nothing. Only this paper fails."""
+
+
 class Verification(StopBatch):
     """The site showed a bot check or CAPTCHA; never try to get past it."""
 
