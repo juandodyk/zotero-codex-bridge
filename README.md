@@ -79,8 +79,9 @@ then update `updates.json` with the version, download URL, and XPI SHA-256.
 ./scripts/install-skill.sh
 ```
 
-This installs the skill for both Codex (`~/.codex/skills`) and Claude Code
-(`~/.claude/skills`), rewriting the CLI paths for each. Both share the token at
+This installs the skill for Claude Code (`~/.claude/skills`) and Codex
+(`~/.codex/skills`, unless `~/.agents/skills/zotero-direct` already links to the
+Claude copy), rewriting the CLI paths for each. Both share the token at
 `~/.codex/zotero-bridge-token`. Restart Codex, or start a new Claude Code
 session, after first installing or changing the skill so it is rediscovered.
 

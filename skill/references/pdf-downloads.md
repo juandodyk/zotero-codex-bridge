@@ -14,7 +14,7 @@ through the WashU proxy. It tries the publisher's known PDF address
 (`scripts/zotero_pdf/publishers.json`: Wiley, T&F, Chicago, Springer, Nature,
 SAGE, ACM, NBER, PNAS, De Gruyter, JSTOR), then the DOI's article page, following
 the page's own PDF link (citation metadata, Ingenta download forms, Wiley's
-viewer, Atypon `/doi/pdf/` links) and catching PDFs that Chrome downloads
+viewer, Atypon `/doi/pdf/` links, AMS `<article id>.pdf` links) and catching PDFs that Chrome downloads
 instead of showing. It checks each PDF against its item (DOI, title words, or
 authors with year or page) before attaching, then names the file as Zotero does.
 Up to three tabs run at once, one per publisher (`--parallel N`). Chrome stays in
@@ -40,10 +40,14 @@ item without a DOI or a wrong DOI; the item's DOI is then ignored), `--direct`
   `www-jstor-org.libproxy.washu.edu/action/doBasicSearch?Query="<title>"` with
   browse: match `/stable/<ID>` in any `[href]`, not just `<a>`. JSTOR terms: the
   user accepts once.
-- **`not a PDF; landed on ...`**: no subscription, or a PDF link the tool doesn't
-  know. Check the page before concluding (a page naming the institution has
-  access; add the pattern to `PROBE` in `scripts/zotero_pdf/chrome_tabs.py` or a
-  rule to `publishers.json`).
+- **`not a PDF; ended on ...`**: no subscription, or a PDF link the tool doesn't
+  know. Never report missing access from this line alone: open the page (shown
+  without the proxy; "through the WashU proxy" means it came with WashU's access)
+  and look for the institution's name or an access label, then add the pattern to
+  `PROBE` in `scripts/zotero_pdf/chrome_tabs.py` or a rule to `publishers.json`.
+- **`... started a Chrome download that never appeared in Chrome's download
+  record`**: the PDF probably downloaded; access is fine. Attach it with
+  `--download-match <DOI>` or rerun.
 - **WashU sign-in**: the tool brings the sign-in tab forward, notifies the user and
   waits up to five minutes (`--login-timeout`), then goes on. If it times out
   (`exit 3`, tab left open), ask the user to finish SSO and Duo, then rerun the same

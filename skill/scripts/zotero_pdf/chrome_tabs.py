@@ -44,7 +44,10 @@ def browse(*args, timeout=60):
 #  4. Atypon without metadata (University of Chicago Press): /doi/pdf/<doi> links, first
 #     without ?download=true (Chrome then shows the PDF), then as given (some journals
 #     only serve the file as a download).
-# 3 and 4 must name this item's DOI, so related-article links are never followed.
+#  5. AMS (pubs.ams.org), whose article page has no PDF metadata and also links other
+#     articles' PDFs: the .pdf link whose file name is the page's article id (the last
+#     path segment, S0894-0347-2021-00996-7 -> .../S0894-0347-2021-00996-7.pdf).
+# 3 and 4 must name this item's DOI, and 5 the page's id, so related-article links are never followed.
 PROBE = r"""(_, doi) => {
   const out = {ct: document.contentType, url: location.href, title: document.title,
                ready: document.readyState, links: []};
@@ -67,6 +70,10 @@ PROBE = r"""(_, doi) => {
     const href = a.getAttribute('href').split('#')[0];
     if (ours(href)) { add(href.split('?')[0]); add(href); }
   }
+  const id = location.pathname.split('/').filter(Boolean).pop() || '';
+  if (id.length >= 6 && /\d/.test(id))
+    for (const a of document.querySelectorAll('a[href$=".pdf"]'))
+      if (a.getAttribute('href').split(/[?#]/)[0].split('/').pop() === id + '.pdf') add(a.getAttribute('href'));
   const text = document.body?.innerText || '';
   out.text = text.slice(0, 1500);
   // The publisher offers to sell the article: no subscription access through this route.

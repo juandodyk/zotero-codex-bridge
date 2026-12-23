@@ -17,12 +17,17 @@ install_to() {
   for source in "$project_dir/skill/scripts/zotero_pdf/"*.py "$project_dir/skill/scripts/zotero_pdf/"*.json; do
     install -m 644 "$source" "$target_dir/scripts/zotero_pdf/"
   done
-  sed "s#~/.codex/skills/zotero-direct#${target_dir/#$HOME/\~}#g" "$project_dir/skill/references/pdf-downloads.md" > "$target_dir/references/pdf-downloads.md"
-  chmod 644 "$target_dir/references/pdf-downloads.md"
+  for source in "$project_dir/skill/references/"*.md; do
+    sed "s#~/.codex/skills/zotero-direct#${target_dir/#$HOME/\~}#g" "$source" > "$target_dir/references/${source##*/}"
+    chmod 644 "$target_dir/references/${source##*/}"
+  done
   install -m 644 "$project_dir/docs/API.md" "$target_dir/docs/API.md"
   echo "$target_dir"
 }
 
 # The token stays at ~/.codex/zotero-bridge-token for both agents.
-install_to "$codex_dir"
 install_to "$claude_dir"
+# Codex also reads ~/.agents/skills: where that links to the Claude copy, a second one would shadow it.
+if [[ -n "${CODEX_SKILLS_DIR:-}" || ! "$HOME/.agents/skills/zotero-direct" -ef "$claude_dir" ]]; then
+  install_to "$codex_dir"
+fi

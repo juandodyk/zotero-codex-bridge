@@ -15,10 +15,12 @@ without UI automation, and download paywalled PDFs through WashU library access.
   through WashU EZproxy in Juan's Chrome (background tabs through
   `~/.local/bin/browse`), checks them against the items and attaches them.
   Agent playbook: `skill/references/pdf-downloads.md`.
-- `scripts/install-skill.sh` copies `skill/` into `~/.codex/skills/zotero-direct`
-  and `~/.claude/skills/zotero-direct` (`~/.claude_edu/skills/zotero-direct` is
-  a symlink to the latter). `scripts/deploy.sh` builds the XPI and upgrades the
-  running Zotero in place (`./scripts/build.sh` only builds).
+- `scripts/install-skill.sh` copies `skill/` into `~/.claude/skills/zotero-direct`
+  (tracked in Juan's skills repo). Codex and Claude Edu read that copy through
+  symlinks in `~/.agents/skills` and `~/.claude_edu/skills`; without the first,
+  the script also installs into `~/.codex/skills/zotero-direct`.
+  `scripts/deploy.sh` builds the XPI and upgrades the running Zotero in place
+  (`./scripts/build.sh` only builds).
 
 ## Rules
 

@@ -48,6 +48,13 @@ def shown(url):
     return bare(unproxify(url))
 
 
+def where_shown(url):
+    """shown(url), saying when the page came through the proxy (so with WashU's access)."""
+    if not url:
+        return "nothing"
+    return shown(url) + (" (through the WashU proxy)" if is_proxied(url) or is_login_url(url) else "")
+
+
 class Bridge:
     """The Zotero bridge, in process."""
     def __init__(self):
@@ -148,12 +155,13 @@ class Fetcher:
         keep = self.options.keep_open
         try:
             seen, paywall, where, refused = set(), [], None, None   # pages opened for this paper
+            missed = []   # links that turned into downloads never found in Chrome's record
             for url in job.urls:
                 if url.startswith("https://doi.org/") and job.doi and not job.explicit:
                     url = resolve(job.doi) or url
                 try:
                     path, where = self._follow(tab, job, via_proxy(url) if self.options.proxy else url,
-                                               workdir, seen, paywall)
+                                               workdir, seen, paywall, missed)
                 except BrowseError as error:   # e.g. Chrome refused the navigation: try the next URL
                     refused = error
                     continue
@@ -164,9 +172,13 @@ class Fetcher:
             if paywall:
                 raise PDFError(f"no access: {shown(paywall[-1])} offers to sell the article "
                                "(WashU lacks it there; try JSTOR)")
-            raise PDFError(f"not a PDF; landed on {shown(where or 'nothing')} (/abs/ or article page: no "
-                           "subscription, or a PDF link this tool does not know: check the page before "
-                           "concluding, then try JSTOR)")
+            if missed:
+                raise PDFError(f"{shown(missed[-1])} started a Chrome download that never appeared in Chrome's "
+                               "download record; it may be in ~/Downloads (`--download-match "
+                               f"{job.doi or 'TEXT'}`), else rerun. Not evidence of missing access")
+            raise PDFError(f"not a PDF; ended on {where_shown(where)}, a page with no PDF this tool could get "
+                           "(no subscription, or a PDF link it does not know): look at the page before "
+                           "concluding, then try JSTOR")
         except StopBatch:
             keep = True
             raise
@@ -177,7 +189,7 @@ class Fetcher:
                 except PDFError:
                     pass
 
-    def _follow(self, tab, job, start, workdir, seen, paywall):
+    def _follow(self, tab, job, start, workdir, seen, paywall, missed):
         """Open start and, depth first, up to two levels of the page's own PDF links."""
         todo, opened, where = [(start, 2)], 0, start
         while todo and opened < 5:
@@ -195,6 +207,8 @@ class Fetcher:
                     path = self._downloaded(url, baseline, job, workdir)
                     if path:
                         return path, url
+                    if baseline is not None:
+                        missed.append(url)
                 elif result.get("challenge"):
                     raise Verification(f"verification page at {shown(result.get('url') or url)}; "
                                        "tab left open: hand it to the user")

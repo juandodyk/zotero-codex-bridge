@@ -12,6 +12,9 @@ import time
 from .model import PDFError
 
 CHROME_EPOCH_OFFSET = 11644473600   # seconds from 1601-01-01 (Chrome's epoch) to 1970-01-01
+# Chrome writes download rows to its History file in batches about every 10 s, so a download
+# that has started (or even finished) can stay invisible here for that long.
+START_GRACE = 25
 
 
 def chrome_history():
@@ -65,8 +68,8 @@ class ChromeDownloads:
         """The completed download, started after row `after`, whose redirect chain contains
         one of these exact URLs. claim(id) must accept it (one tab per download).
 
-        None if no such download starts within a few seconds (the link showed a page instead);
-        an error if two match, or Chrome canceled or interrupted it."""
+        None if no such download shows up within START_GRACE seconds (the link showed a page
+        instead); an error if two match, or Chrome canceled or interrupted it."""
         start, claimed = time.monotonic(), None
         while True:
             rows = self._rows(urls, after)
@@ -86,7 +89,7 @@ class ChromeDownloads:
                 if (state == 1 and source.is_absolute() and source.is_file() and not source.is_symlink()
                         and received > 0 and (not total or received >= total)):
                     return source
-            elif time.monotonic() - start > 8:
+            elif time.monotonic() - start > min(START_GRACE, timeout):
                 return None
             if time.monotonic() - start > timeout:
                 raise PDFError(f"Chrome's download did not finish in {timeout:g}s")

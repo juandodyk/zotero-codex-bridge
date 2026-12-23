@@ -527,7 +527,7 @@ class DownloadsTests(TemporaryTest):
             self.downloads.wait([PROXY_URL], 0, 1)
 
     def test_no_download_returns_none(self):
-        with mock.patch("zotero_pdf.downloads.time.monotonic", side_effect=[0, 0, 9, 9]), \
+        with mock.patch("zotero_pdf.downloads.time.monotonic", side_effect=[0, 0, 26, 26]), \
                 mock.patch("zotero_pdf.downloads.time.sleep"):
             self.assertIsNone(self.downloads.wait([PROXY_URL], 0, 30))
 
